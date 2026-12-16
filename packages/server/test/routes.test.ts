@@ -373,6 +373,33 @@ describe("routes", () => {
 
         expect(third.statusCode).toBe(201);
       });
+
+      // Rate-limit key = request.ip. Equivalence with the pre-5.12 numeric
+      // `trustProxy: 1` (see trust-proxy-equivalence.test.ts): with no
+      // X-Forwarded-For the key is the socket peer, so two different peers
+      // get separate quotas and one peer shares its own.
+      it("no X-Forwarded-For: the key is the socket peer (distinct peers separate, same peer shared)", async () => {
+        mockProfilesDb.getProfileByName.mockResolvedValue(null);
+        mockProfilesDb.createProfile.mockImplementation(async (name: string) => makeProfile({ name }));
+        const post = (peer: string, name: string) =>
+          limitedApp.inject({ method: "POST", url: "/profiles", payload: { name }, remoteAddress: peer });
+
+        expect((await post("10.0.0.5", "A1")).statusCode).toBe(201);
+        expect((await post("10.0.0.5", "A2")).statusCode).toBe(201);
+        expect((await post("10.0.0.5", "A3")).statusCode).toBe(429);
+        expect((await post("10.0.0.6", "B1")).statusCode).toBe(201);
+      });
+
+      it("a long spoofed X-Forwarded-For chain still keys on the rightmost entry only", async () => {
+        mockProfilesDb.getProfileByName.mockResolvedValue(null);
+        mockProfilesDb.createProfile.mockImplementation(async (name: string) => makeProfile({ name }));
+        const post = (xff: string, name: string) =>
+          limitedApp.inject({ method: "POST", url: "/profiles", payload: { name }, headers: { "x-forwarded-for": xff } });
+
+        expect((await post("1.1.1.1, 2.2.2.2, 3.3.3.3, 203.0.113.42", "A1")).statusCode).toBe(201);
+        expect((await post("4.4.4.4, 5.5.5.5, 6.6.6.6, 7.7.7.7, 203.0.113.42", "A2")).statusCode).toBe(201);
+        expect((await post("8.8.8.8, 203.0.113.42", "A3")).statusCode).toBe(429);
+      });
     });
   });
 

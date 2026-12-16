@@ -19,6 +19,7 @@ import { handleMessage, handleDisconnect } from './ws/message-handler.js';
 import { setAuthenticatedUser, registerConnection, cancelPendingLeave, broadcastToGame } from './ws/connection-manager.js';
 import { authenticateUpgrade, authenticateProfile } from './ws/auth.js';
 import { broadcastGameState } from './ws/state-broadcaster.js';
+import { TRUST_PROXY_ONE_HOP } from './trust-proxy.js';
 
 // #252 — pre-launch access gate. Two independent mechanisms, per Caroline's
 // requirement: a shared secret alone would still let anyone holding it mint
@@ -134,9 +135,13 @@ export async function buildApp() {
     // Cloudflare-edge IP one hop out from it — a precision gap, not a
     // reopened spoof).
     //
+    // The option is the one-hop predicate from ./trust-proxy.ts rather than the
+    // number 1: Fastify >= 5.12 makes a numeric value fail closed (see there);
+    // the predicate keeps the exact pre-5.12 `trustProxy: 1` semantics.
+    //
     // Nothing sits between a local dev server and its caller, so this is a
     // no-op locally either way.
-    trustProxy: 1,
+    trustProxy: TRUST_PROXY_ONE_HOP,
   });
 
   const allowedOrigins = process.env.CORS_ORIGINS
