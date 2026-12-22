@@ -32,10 +32,9 @@ export async function getTurnsByGameId(gameId: string): Promise<Turn[]> {
 }
 
 // #157 — clears the prior mission's turn log when the same game row starts
-// its next mission. Must run before wiresDb.deleteByGameId: turns.target_wire_id
-// / target_wire_id_2 reference wires(id) with no ON DELETE clause (unlike
-// info_tokens, which cascades), so a wire delete with turns still pointing at
-// it would violate the FK constraint.
+// its next mission. Runs before wiresDb.deleteByGameId so the wire delete has
+// no turns left to touch: since #520, deleting a wire sets
+// turns.target_wire_id / target_wire_id_2 to NULL instead of failing.
 export async function deleteByGameId(gameId: string): Promise<void> {
   await sql`DELETE FROM turns WHERE game_id = ${gameId}`;
 }

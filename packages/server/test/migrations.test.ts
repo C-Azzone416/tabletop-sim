@@ -52,6 +52,7 @@ describe("getMigrationsStatus", () => {
       "017_flip_round_breakdown.sql",
       "018_game_max_players.sql",
       "019_harden_join_code_and_turn_fk.sql",
+      "020_turn_wire_refs_set_null.sql",
     ]);
   });
 
