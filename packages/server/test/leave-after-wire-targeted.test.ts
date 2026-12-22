@@ -91,6 +91,16 @@ describe.skipIf(!databaseUrl)("turns that point at a deleted wire", () => {
       expect(await gamesDb.getGameById(game.id)).toMatchObject({ status: "waiting", currentTurnPlayerId: null });
     });
 
+    // Needs 019 as well: the guess also passed the turn to the player leaving.
+    it("lets a guest leave right after a guess at their wire made it their turn", async () => {
+      const { engine, gamesDb, game, host, a, guessWrong } = await startWireGame();
+      await guessWrong(host.id, a.id);
+      expect((await gamesDb.getGameById(game.id))?.currentTurnPlayerId).toBe(a.id);
+
+      expect(await engine.leaveGame(game.id, a.id)).toMatchObject({ outcome: "left", gameEnded: true });
+      expect(await gamesDb.getGameById(game.id)).toMatchObject({ status: "waiting", currentTurnPlayerId: null });
+    });
+
     it("lets a guest leave after using the double detector on their own wires", async () => {
       const { engine, game, host, a, b, hiddenWires, guessWrong } = await startWireGame();
       await guessWrong(host.id, b.id);
