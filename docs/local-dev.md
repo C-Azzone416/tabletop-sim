@@ -9,18 +9,15 @@
 ## First-time setup
 
 ```bash
-# 1. Create the local database and run migrations
-createdb tabletop
-psql -d tabletop -f db/migrations/001_initial_schema.sql
-psql -d tabletop -f db/migrations/002_mission1_updates.sql
-psql -d tabletop -f db/migrations/003_player_profiles.sql
-psql -d tabletop -f db/migrations/004_multi_color_mission.sql
-
-# 2. Create the server env file
-echo 'DATABASE_URL=postgresql://localhost/tabletop\nPORT=3001' > packages/server/.env
-
-# 3. Install dependencies
+# 1. Install dependencies
 npm install
+
+# 2. Create the local database and run migrations
+createdb tabletop
+npx tsx db/migrate.ts postgresql://localhost/tabletop
+
+# 3. Create the server env file
+echo 'DATABASE_URL=postgresql://localhost/tabletop\nPORT=3001' > packages/server/.env
 ```
 
 > **Note:** `packages/server/.env` is gitignored — each developer sets it up once locally.
@@ -115,9 +112,28 @@ npx playwright test
 
 ## Adding a new migration
 
-1. Create `db/migrations/00N_description.sql`
-2. Apply locally: `psql -d tabletop -f db/migrations/00N_description.sql`
-3. Commit the file — CI checks that all migrations are present
+1. Create `db/migrations/0NN_description.sql`. Never edit a migration that has already merged: databases that ran it will not run it again.
+2. Add the filename to both lists: `migrations` in `db/migrate.ts`, and `EXPECTED_MIGRATIONS` in `packages/server/src/db/migrations.ts`
+3. Apply locally: `npx tsx db/migrate.ts postgresql://localhost/tabletop`. Use the runner rather than `psql -f`: it records what has been applied and runs each file in a transaction, which some migrations need (019 uses `LOCK TABLE`).
+4. Commit the files. CI checks that every migration is registered in both lists.
+
+The server also runs pending migrations when it boots, and refuses to start if one fails, so a migration has to cope with whatever rows already exist.
+
+### Migration tests that need Postgres
+
+`packages/server/test/db-hardening-migration.test.ts` runs the real SQL. It is skipped unless `MIGRATION_TEST_DATABASE_URL` is set, and only accepts a local host. Each test works in its own temporary schema and drops it afterwards. CI always runs these; to run them locally, use a disposable Postgres on a spare port:
+
+```bash
+export LC_ALL=C
+PGTMP=$(mktemp -d)
+initdb -D "$PGTMP/data" -U postgres -A trust
+pg_ctl -D "$PGTMP/data" -o "-p 55439 -k $PGTMP" -l "$PGTMP/log" -w start
+
+MIGRATION_TEST_DATABASE_URL=postgresql://postgres@localhost:55439/postgres npm test -w packages/server
+
+pg_ctl -D "$PGTMP/data" -w stop
+rm -rf "$PGTMP"
+```
 
 ## Ports
 
