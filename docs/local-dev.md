@@ -83,6 +83,12 @@ npm test -w packages/server
 npm test -w packages/client
 ```
 
+Server tests that need a real Postgres, such as `leave-after-wire-targeted.test.ts`, are skipped unless `MIGRATION_TEST_DATABASE_URL` is set. CI always runs them. Point it at a disposable local instance, not your development database; each test creates its own temporary schema and drops it afterwards:
+
+```bash
+MIGRATION_TEST_DATABASE_URL=postgresql://postgres@localhost:55439/postgres npm test -w packages/server
+```
+
 ## Running the E2E suite locally (#261)
 
 ```bash

@@ -461,8 +461,8 @@ export async function executeNextMission(
   const players = await playersDb.getPlayersByGameId(gameId);
 
   // Clear the prior mission's per-mission artifacts before dealing new ones.
-  // Order matters: turns reference wires with no ON DELETE cascade, so they
-  // must go first; info_tokens cascade from wires automatically. Candidates
+  // Turns go first so the wire delete has no references left to clear (#520);
+  // info_tokens cascade from wires automatically. Candidates
   // (#215) are per-mission too, same as wires — cleared alongside them.
   await turnsDb.deleteByGameId(gameId);
   await wiresDb.deleteByGameId(gameId);

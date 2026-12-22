@@ -75,8 +75,8 @@ export async function getWiresByValueColorAndGame(gameId: string, value: string,
 
 // #157 — clears the prior mission's wires when the same game row starts its
 // next mission. info_tokens cascade automatically (ON DELETE CASCADE on
-// wire_id); turnsDb.deleteByGameId must run first (turns reference wires
-// with no cascade) or this violates the FK constraint.
+// wire_id); any turn still pointing at a wire keeps its row and loses the
+// reference (ON DELETE SET NULL, #520).
 export async function deleteByGameId(gameId: string): Promise<void> {
   await sql`DELETE FROM wires WHERE game_id = ${gameId}`;
 }

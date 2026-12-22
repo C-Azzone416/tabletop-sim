@@ -25,6 +25,7 @@ export const EXPECTED_MIGRATIONS = [
   '016_flip_games.sql',
   '017_flip_round_breakdown.sql',
   '018_game_max_players.sql',
+  '020_turn_wire_refs_set_null.sql',
 ];
 
 export async function getMigrationsStatus(): Promise<{
