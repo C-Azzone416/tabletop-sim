@@ -8,10 +8,17 @@
 --   3. Deleting the player whose turn it is clears the turn instead of
 --      failing the delete.
 
+-- Give up, roll back and fail this boot rather than wait without limit: every
+-- query on these tables queues behind a waiting lock, so one forgotten open
+-- transaction would otherwise stall all games. The next boot tries again.
+SET LOCAL lock_timeout = '10s';
+
 -- Taken up front so no row can change between the clean-up and the
--- constraint that depends on it, and players-first because that is the
--- order INSERT INTO players takes them in (its FK check then reads games).
-LOCK TABLE players IN SHARE ROW EXCLUSIVE MODE;
+-- constraint that depends on it. ACCESS EXCLUSIVE on both, because dropping
+-- the foreign key needs it on both, and upgrading a weaker lock on players
+-- later could deadlock with a query that reads players and then games.
+-- Players first, the order those queries and INSERT INTO players use.
+LOCK TABLE players IN ACCESS EXCLUSIVE MODE;
 LOCK TABLE games IN ACCESS EXCLUSIVE MODE;
 
 -- 1. No default.
@@ -19,9 +26,10 @@ ALTER TABLE games ALTER COLUMN join_code DROP DEFAULT;
 
 -- 2. Minimum length. The app has only ever generated 6-character codes, but
 -- the old '' default let a hand-written INSERT store a shorter one. Such a
--- row gets a code derived from its own id (unique, unguessable, and
--- upper-case because the join form upper-cases what is typed) rather than
--- being deleted. Leaving it in place under a NOT VALID constraint would not
+-- row gets a code derived from its own id (unique and unguessable) rather
+-- than being deleted. The join form only accepts 6 characters, so the game
+-- cannot be joined by typing this code, but it could not be with the short
+-- one either. Leaving it in place under a NOT VALID constraint would not
 -- be safe: Postgres re-checks a CHECK on every UPDATE of the row, so that
 -- game's next status or turn change would fail.
 UPDATE games

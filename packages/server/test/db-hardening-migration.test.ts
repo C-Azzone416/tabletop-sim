@@ -17,7 +17,9 @@ const before = EXPECTED_MIGRATIONS.slice(0, EXPECTED_MIGRATIONS.indexOf(MIGRATIO
 const through = [...before, MIGRATION];
 
 const databaseUrl = process.env.MIGRATION_TEST_DATABASE_URL;
-if (databaseUrl && !["localhost", "127.0.0.1"].includes(new URL(databaseUrl).hostname)) {
+// Asks pg for the host it would really use: a ?host= parameter overrides the
+// one in the URL. Building a Client does not connect.
+if (databaseUrl && !["localhost", "127.0.0.1"].includes(new Client({ connectionString: databaseUrl }).host)) {
   throw new Error("MIGRATION_TEST_DATABASE_URL must point at a local, disposable Postgres");
 }
 
