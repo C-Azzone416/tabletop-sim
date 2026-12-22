@@ -10,13 +10,15 @@ import { EXPECTED_MIGRATIONS } from "../src/db/migrations.js";
 // appeared in the turn log. Only a real Postgres enforces that, so these run
 // the real engine and db modules against one. Opt-in through its own
 // variable, never DATABASE_URL, so a plain `npm test` cannot reach a
-// developer's database. See "Running tests" in docs/local-dev.md.
+// developer's database. See docs/local-dev.md.
 
 const MIGRATION = "020_turn_wire_refs_set_null.sql";
 const migrationsDir = join(dirname(fileURLToPath(import.meta.url)), "../../../db/migrations");
 
 const databaseUrl = process.env.MIGRATION_TEST_DATABASE_URL;
-if (databaseUrl && !["localhost", "127.0.0.1"].includes(new URL(databaseUrl).hostname)) {
+// Asks pg for the host it would really use: a ?host= parameter overrides the
+// one in the URL. Building a Client does not connect.
+if (databaseUrl && !["localhost", "127.0.0.1"].includes(new Client({ connectionString: databaseUrl }).host)) {
   throw new Error("MIGRATION_TEST_DATABASE_URL must point at a local, disposable Postgres");
 }
 
