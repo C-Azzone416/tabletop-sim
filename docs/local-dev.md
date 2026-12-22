@@ -80,11 +80,7 @@ npm test -w packages/server
 npm test -w packages/client
 ```
 
-Server tests that need a real Postgres, such as `leave-after-wire-targeted.test.ts`, are skipped unless `MIGRATION_TEST_DATABASE_URL` is set. CI always runs them. Point it at a disposable local instance, not your development database; each test creates its own temporary schema and drops it afterwards:
-
-```bash
-MIGRATION_TEST_DATABASE_URL=postgresql://postgres@localhost:55439/postgres npm test -w packages/server
-```
+Some server tests need a real Postgres and are skipped by default. See [Server tests that need Postgres](#server-tests-that-need-postgres).
 
 ## Running the E2E suite locally (#261)
 
@@ -125,9 +121,9 @@ npx playwright test
 
 The server also runs pending migrations when it boots, and refuses to start if one fails, so a migration has to cope with whatever rows already exist.
 
-### Migration tests that need Postgres
+### Server tests that need Postgres
 
-`packages/server/test/db-hardening-migration.test.ts` runs the real SQL. It is skipped unless `MIGRATION_TEST_DATABASE_URL` is set, and only accepts a local host. Each test works in its own temporary schema and drops it afterwards. CI always runs these; to run them locally, use a disposable Postgres on a spare port:
+`db-hardening-migration.test.ts` and `leave-after-wire-targeted.test.ts` in `packages/server/test` run against a real database. They are skipped unless `MIGRATION_TEST_DATABASE_URL` is set, and only accept a local host. Each test works in its own temporary schema and drops it afterwards. CI always runs these; to run them locally, use a disposable Postgres on a spare port, not your development database:
 
 ```bash
 export LC_ALL=C
