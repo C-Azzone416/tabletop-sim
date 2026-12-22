@@ -7,8 +7,10 @@
 -- should outlive the wire. Both columns are already nullable. In play only
 -- target_wire_id can point at another player's wire; target_wire_id_2 gets
 -- the same rule so the two cannot drift apart.
---
--- 019 is reserved by #519. The two are independent and apply in either order.
+
+-- Give up, roll back and fail this boot rather than wait without limit while
+-- every query on these tables queues behind the lock. Same limit as 019.
+SET LOCAL lock_timeout = '10s';
 
 -- Dropping a foreign key needs this lock on both tables. Taking both up
 -- front, turns first as INSERT INTO turns does, avoids upgrading a weaker
