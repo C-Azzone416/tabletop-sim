@@ -390,6 +390,41 @@ export async function leaveGame(gameId: string, playerId: string): Promise<Leave
   return { outcome: 'left', leftPlayer: player, players, gameEnded };
 }
 
+// Stores the mission, deals it and persists the dealt wires.
+async function dealMission(
+  gameId: string,
+  players: Player[],
+  captainId: string,
+  mission: number,
+): Promise<{ wires: Wire[]; candidates: WireCandidate[] }> {
+  await gamesDb.updateMission(gameId, mission);
+
+  const playerIds = players.map(p => p.id);
+  const { wires: dealt, candidates: dealtCandidates } = dealWires(playerIds, captainId, mission);
+
+  const wires: Wire[] = [];
+  for (const dw of dealt) {
+    wires.push(await wiresDb.createWire(gameId, dw.playerId, dw.value, dw.color, dw.rackPosition));
+  }
+
+  // #215 groundwork — persist the partial-knowledge candidate pool (empty
+  // for every mission today; no config uses N-of-M yet).
+  const candidates: WireCandidate[] = [];
+  for (const c of dealtCandidates) {
+    candidates.push(await candidatesDb.createWireCandidate(gameId, c.color, c.value));
+  }
+
+  return { wires, candidates };
+}
+
+// Enters the setup phase, which starts turn-ordered opening placement: the
+// captain (always seat 0) places first, then clockwise via advanceTurn.
+async function enterSetup(gameId: string, captainId: string, detonatorMax: number): Promise<Game> {
+  await gamesDb.updateGameStatus(gameId, 'setup');
+  await gamesDb.updateCurrentTurn(gameId, captainId);
+  return gamesDb.updateDetonatorMax(gameId, detonatorMax);
+}
+
 export async function startGame(gameId: string, requestingPlayerId: string, mission: number = 1): Promise<{ game: Game; players: Player[]; wires: Wire[]; candidates: WireCandidate[] }> {
   const game = await gamesDb.getGameById(gameId);
   if (!game) throw new Error('Game not found');
@@ -407,34 +442,12 @@ export async function startGame(gameId: string, requestingPlayerId: string, miss
   // Lives = players − 1 (spec rule: 2p = 1 life, 3p = 2 lives, 4p = 3 lives)
   const detonatorMax = Math.max(1, players.length - 1);
 
-  // Store the selected mission
-  await gamesDb.updateMission(gameId, mission);
+  const { wires, candidates } = await dealMission(gameId, players, game.captainId!, mission);
 
-  // Deal wires for the selected mission
-  const playerIds = players.map(p => p.id);
-  const { wires: dealedWires, candidates: dealtCandidates } = dealWires(playerIds, game.captainId!, mission);
-
-  const createdWires: Wire[] = [];
-  for (const dw of dealedWires) {
-    const wire = await wiresDb.createWire(gameId, dw.playerId, dw.value, dw.color, dw.rackPosition);
-    createdWires.push(wire);
-  }
-
-  // #215 groundwork — persist the partial-knowledge candidate pool (empty
-  // for every mission today; no config uses N-of-M yet).
-  const createdCandidates: WireCandidate[] = [];
-  for (const c of dealtCandidates) {
-    createdCandidates.push(await candidatesDb.createWireCandidate(gameId, c.color, c.value));
-  }
-
-  // Update game to setup phase and kick off turn-ordered opening placement:
-  // captain (always seat 0) places first, then clockwise via advanceTurn.
   await gamesDb.updateDetonator(gameId, 0);
-  await gamesDb.updateGameStatus(gameId, 'setup');
-  await gamesDb.updateCurrentTurn(gameId, game.captainId!);
-  const updatedGame = await gamesDb.updateDetonatorMax(gameId, detonatorMax);
+  const updatedGame = await enterSetup(gameId, game.captainId!, detonatorMax);
 
-  return { game: updatedGame, players, wires: createdWires, candidates: createdCandidates };
+  return { game: updatedGame, players, wires, candidates };
 }
 
 // #157 — "continue playing" after a win or loss: the same game row (same id,
@@ -471,29 +484,13 @@ export async function executeNextMission(
 
   const detonatorMax = Math.max(1, players.length - 1);
 
-  await gamesDb.updateMission(gameId, mission);
-
-  const playerIds = players.map(p => p.id);
-  const { wires: dealedWires, candidates: dealtCandidates } = dealWires(playerIds, game.captainId!, mission);
-
-  const createdWires: Wire[] = [];
-  for (const dw of dealedWires) {
-    const wire = await wiresDb.createWire(gameId, dw.playerId, dw.value, dw.color, dw.rackPosition);
-    createdWires.push(wire);
-  }
-
-  const createdCandidates: WireCandidate[] = [];
-  for (const c of dealtCandidates) {
-    createdCandidates.push(await candidatesDb.createWireCandidate(gameId, c.color, c.value));
-  }
+  const { wires, candidates } = await dealMission(gameId, players, game.captainId!, mission);
 
   await gamesDb.updateDetonator(gameId, 0);
   await gamesDb.clearPendingDualCut(gameId);
-  await gamesDb.updateGameStatus(gameId, 'setup');
-  await gamesDb.updateCurrentTurn(gameId, game.captainId!);
-  const updatedGame = await gamesDb.updateDetonatorMax(gameId, detonatorMax);
+  const updatedGame = await enterSetup(gameId, game.captainId!, detonatorMax);
 
-  return { game: updatedGame, players, wires: createdWires, candidates: createdCandidates };
+  return { game: updatedGame, players, wires, candidates };
 }
 
 // Turn-ordered opening placement: captain places first (set as currentTurnPlayerId
