@@ -59,20 +59,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Check migrations
+        run: npm run check:migrations
+
       - name: Apply migrations
         run: npx tsx db/migrate.ts "$DATABASE_URL"
 
-      - name: Build shared
-        run: npm run build -w packages/shared
-
-      - name: Build cards
-        run: npm run build -w packages/cards
-
-      - name: Build game-spades
-        run: npm run build -w packages/games/spades
-
-      - name: Build game-flip
-        run: npm run build -w packages/games/flip
+      # Same script render.yaml runs, so the build order lives in one place.
+      - name: Build server and its workspace packages
+        run: npm run build:server
 
       - name: Type check (server)
         run: npx tsc --noEmit -p packages/server/tsconfig.json
@@ -106,9 +101,6 @@ jobs:
 
       - name: E2E tests (local stack)
         run: npm run test:e2e -w packages/client
-
-      - name: Check migrations
-        run: npm run check:migrations
 
       # #417 Check A — static, ~1s: every @tabletop/* workspace dependency
       # of packages/server and packages/client must be built, in order,
