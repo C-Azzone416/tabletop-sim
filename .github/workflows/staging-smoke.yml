@@ -24,6 +24,9 @@ on:
 jobs:
   smoke:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # read the deploy run's log for the client URL
     steps:
       - uses: actions/checkout@v4
 
@@ -31,20 +34,30 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Check dev tooling is reachable and CORS-correct on staging
-        # vars.* (not secrets.*) — a server URL and an origin string aren't
-        # sensitive. Gracefully skips (exit 0) if unconfigured, same pattern
-        # as the old E2E_STAGING_CONFIGURED gate.
+      # The client URL changes with every deploy, so it cannot be a repository
+      # variable. See scripts/find-staging-client-url.sh.
+      - name: Find the client deployment
+        id: client
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          url=$(bash scripts/find-staging-client-url.sh "${{ github.repository }}" "${{ github.sha }}")
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Check the site loads and dev tooling is reachable on staging
+        # vars.* (not secrets.*) — a server URL isn't sensitive. A missing URL
+        # fails the check: a pass has to mean staging was really observed.
         #
         # #262 — secrets.STAGING_API_ACCESS_KEY lets this check get past
         # #252's access gate (once API_ACCESS_KEY is configured on staging)
         # to actually observe the #98/#121 invariants it exists to verify.
         #
         # #469 swept this file: safe. Every ${{ }} here is vars.*/secrets.*
-        # (repo-admin-configured, never attacker-influenceable text), and
-        # this workflow has no pull_request trigger — nothing here is
-        # reachable from anything a PR author controls.
-        run: npx tsx scripts/staging-smoke-check.ts "${{ vars.STAGING_SERVER_URL }}" "${{ vars.STAGING_ORIGIN }}" "${{ secrets.STAGING_API_ACCESS_KEY }}"
+        # (repo-admin-configured) or the URL our own deploy run printed,
+        # matched against a strict pattern, and this workflow has no
+        # pull_request trigger — nothing here is reachable from anything a PR
+        # author controls.
+        run: npx tsx scripts/staging-smoke-check.ts "${{ vars.STAGING_SERVER_URL }}" "${{ steps.client.outputs.url }}" "${{ secrets.STAGING_API_ACCESS_KEY }}"
 
       # #481 (Check C, split from #417) — the check that would have caught
       # #413/#414: A/B (#417) verify the BUILD is correct; this is the only
