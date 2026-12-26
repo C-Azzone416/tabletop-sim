@@ -38,8 +38,8 @@ npm test        # unit tests in every workspace
 npm run lint
 ```
 
-Server tests that need a real Postgres, and the Playwright end-to-end suite, are
-described in [docs/local-dev.md](docs/local-dev.md).
+Server tests that need a real Postgres (`MIGRATION_TEST_DATABASE_URL` must name its port), and
+the Playwright end-to-end suite, are described in [docs/local-dev.md](docs/local-dev.md).
 
 ## Docs
 
