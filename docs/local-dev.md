@@ -2,9 +2,8 @@
 
 ## Prerequisites
 
-- Node.js 20+
-- PostgreSQL 18 via Homebrew (`brew install postgresql@18`)
-- Postgres is **not** set to auto-start — you control it manually
+- Node.js 20.19+
+- PostgreSQL, 16 or newer (CI uses 16), for example `brew install postgresql@18`
 
 ## First-time setup
 
@@ -12,24 +11,40 @@
 # 1. Install dependencies
 npm install
 
-# 2. Create the local database and run migrations
+# 2. Start Postgres and create the local database
+brew services run postgresql@18   # `run` does not register it to start at login
 createdb tabletop
-npx tsx db/migrate.ts postgresql://localhost/tabletop
 
-# 3. Create the server env file
-echo 'DATABASE_URL=postgresql://localhost/tabletop\nPORT=3001' > packages/server/.env
+# 3. Create the env files
+cp packages/server/.env.example packages/server/.env.local
+cp packages/client/.env.example packages/client/.env.local
 ```
 
-> **Note:** `packages/server/.env` is gitignored — each developer sets it up once locally.
+In `packages/server/.env.local` set:
+
+```
+DATABASE_URL=postgresql://localhost/tabletop
+PORT=3001
+ENABLE_DEV_SEED=true
+```
+
+In `packages/client/.env.local` set `AUTH_SECRET` (generate one with `npx auth secret`) and:
+
+```
+NEXT_PUBLIC_SERVER_URL=http://localhost:3001
+NEXT_PUBLIC_ENABLE_DEV_TOOLS=true
+```
+
+Both `.env.local` files are gitignored.
 
 ## Pre-launch access gate (#252)
 
-The server rejects requests that don't carry a shared secret, and restricts profile creation to an invite allow-list — see `docs/access-control.md` for the full design. Both are **off by default in local dev**: leave `API_ACCESS_KEY` / `PROFILE_ALLOWLIST` unset in `packages/server/.env` and the app behaves exactly as before, no extra setup needed.
+The server rejects requests that don't carry a shared secret, and restricts profile creation to an invite allow-list — see `docs/access-control.md` for the full design. Both are **off by default in local dev**: leave `API_ACCESS_KEY` / `PROFILE_ALLOWLIST` unset in `packages/server/.env.local` and the app behaves exactly as before, no extra setup needed.
 
 To exercise the gate locally (e.g. testing the sign-in flow against it), set matching values on both sides:
 
 ```bash
-# packages/server/.env
+# packages/server/.env.local
 API_ACCESS_KEY=dev-local-key
 PROFILE_ALLOWLIST=Dev,Alice,Bob,Carol
 
@@ -44,18 +59,15 @@ NEXT_PUBLIC_API_ACCESS_KEY=dev-local-key
 ## Starting the dev environment
 
 ```bash
-npm run dev:up
+npm run build:server   # builds the workspace packages the dev servers import
+npm run dev            # Next.js on port 3000, Fastify on port 3001
 ```
 
-This starts PostgreSQL (without registering it to auto-start) and then starts both the Next.js client (port 3000) and Fastify server (port 3001).
+Run `npm run build:server` again after changing `shared`, `cards` or a game package. The server applies pending migrations when it boots.
 
 ## Stopping the dev environment
 
-```bash
-npm run dev:down
-```
-
-This kills the client and server processes and stops PostgreSQL. Nothing runs in the background after this.
+Press Ctrl-C (if one server stays up, stop that process too), then `brew services stop postgresql@18`.
 
 ## Quick game test
 
@@ -70,7 +82,7 @@ This seeds a game, signs you in as "Dev", and redirects straight to an active ga
 ## Running tests
 
 ```bash
-# All tests
+# Unit tests in every workspace
 npm test
 
 # Server tests only
@@ -85,12 +97,13 @@ Some server tests need a real Postgres and are skipped by default. See [Server t
 ## Running the E2E suite locally (#261)
 
 ```bash
-npm run build -w packages/shared
-npm run build -w packages/server
+npm run build:server
 npm run build -w packages/client   # NEXT_PUBLIC_* flags are baked in here, not read at runtime
 npm test -w packages/client -- --run  # unit tests, not E2E — see below for Playwright
 
 cd packages/client
+npx playwright install chromium   # first time only
+AUTH_TRUST_HOST=true \
 DATABASE_URL=postgresql://localhost/tabletop \
 ENABLE_DEV_SEED=true \
 CI=1 \
@@ -99,18 +112,28 @@ npx playwright test
 
 `playwright.config.ts` always starts its own server + client processes — it never reuses whatever is already listening on 3000/3001 (fixed by #261; that used to be silent, shared-machine-hostile behavior). **This means two agents/sessions can't both run the suite against the default ports at the same time** — the second one will fail loudly with a port-already-in-use error from the process it tries to start, not a confusing empty game lobby.
 
-To run concurrently, give each session its own ports — both the client's and server's actual listening port are derived from these two URLs, not hardcoded, so this is enough on its own:
+To run concurrently, give each session its own ports — both the client's and server's actual listening port are derived from these two URLs, not hardcoded.
+
+Set `CORS_ORIGINS` to the client's origin whenever you change the client port (it defaults to `http://localhost:3000` only). Without it the game lobbies come up empty with no on-page error. The client also has the server URL compiled in, so rebuild it first, then run the suite:
 
 ```bash
+# from packages/client
+NEXT_PUBLIC_SERVER_URL=http://localhost:3012 NEXT_PUBLIC_ENABLE_DEV_TOOLS=true npm run build
+
+AUTH_TRUST_HOST=true \
 E2E_BASE_URL=http://localhost:3011 \
 E2E_API_URL=http://localhost:3012 \
+CORS_ORIGINS=http://localhost:3011 \
+NEXT_PUBLIC_SERVER_URL=http://localhost:3012 \
 DATABASE_URL=postgresql://localhost/tabletop \
 ENABLE_DEV_SEED=true \
 CI=1 \
 npx playwright test
 ```
 
-`CI=1` isn't required (CI already sets it) but is worth setting locally too — it also tightens `retries`/`forbidOnly`, closer to what actually runs in the pipeline. If you need `AUTH_SECRET`/`AUTH_TRUST_HOST` for a build that exercises real sign-in, set those alongside `NEXT_PUBLIC_SERVER_URL` in `packages/client/.env.local` **before** the `npm run build -w packages/client` step above — `NEXT_PUBLIC_*` values are compiled in, so a stale build with the wrong baked-in server URL silently talks to the wrong server no matter what env vars you set afterward.
+Build with `NEXT_PUBLIC_ENABLE_DEV_TOOLS=true`: the specs reach `/game/[joinCode]` through the dev-tools carve-out, and many fail without it. In a git worktree, run `npm ci` inside the worktree first, or `@tabletop/*` imports resolve to the other checkout's copies.
+
+`CI=1` isn't required (CI already sets it) but is worth setting locally too — it also tightens `retries`/`forbidOnly`, closer to what actually runs in the pipeline. `AUTH_TRUST_HOST=true` is needed because `next start` runs in production mode and otherwise rejects sign-in on localhost. `AUTH_SECRET` comes from `packages/client/.env.local`. `NEXT_PUBLIC_*` values are compiled in, so a stale build with the wrong server URL silently talks to the wrong server no matter what env vars you set afterward.
 
 ## Adding a new migration
 
