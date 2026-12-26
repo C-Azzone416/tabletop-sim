@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto';
-import { MISSION_CONFIGS, WIRE_MASTER_SET, getGameById } from '@tabletop/shared';
+import { MISSION_CONFIGS, WIRE_MASTER_SET, getGameById, shuffleCards } from '@tabletop/shared';
 import type { MissionConfig, WireColor } from '@tabletop/shared';
 
 export interface DealedWire {
@@ -53,8 +53,7 @@ export function drawColorGroup(color: 'yellow' | 'red', group: ColorWireGroupInp
   // reveal M, deal N, set the rest aside unseen.
   const pool: number[] = [];
   for (let n = min; n <= max; n++) pool.push(n);
-  shuffle(pool);
-  const drawnNumbers = pool.slice(0, candidatePoolSize);
+  const drawnNumbers = shuffle(pool).slice(0, candidatePoolSize);
   const dealtNumbers = drawnNumbers.slice(0, count);
 
   const toValue = (n: number) => `${n}${decimalSuffix}`;
@@ -144,15 +143,9 @@ export function buildDeck(config: MissionConfig, capacity: number): BuildDeckRes
   return { deck, candidates };
 }
 
-/**
- * Fisher-Yates shuffle (in-place).
- */
-function shuffle<T>(arr: T[]): T[] {
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = randomInt(i + 1);
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr;
+// Deals must not be predictable, so the shared shuffle gets a CSPRNG.
+function shuffle<T>(items: readonly T[]): T[] {
+  return shuffleCards(items, () => randomInt(2 ** 47) / 2 ** 47);
 }
 
 /**
