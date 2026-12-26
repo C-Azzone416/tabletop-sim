@@ -5,6 +5,7 @@ import { Client } from "pg";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runMigrations } from "../../../db/migration-runner.js";
 import { EXPECTED_MIGRATIONS } from "../src/db/migrations.js";
+import { migrationDatabaseUrl } from "./migration-db-url.js";
 
 // #520 — leaving a Wire Game failed on a foreign key once the leaver's wires
 // appeared in the turn log. Only a real Postgres enforces that, so these run
@@ -15,12 +16,7 @@ import { EXPECTED_MIGRATIONS } from "../src/db/migrations.js";
 const MIGRATION = "020_turn_wire_refs_set_null.sql";
 const migrationsDir = join(dirname(fileURLToPath(import.meta.url)), "../../../db/migrations");
 
-const databaseUrl = process.env.MIGRATION_TEST_DATABASE_URL;
-// Asks pg for the host it would really use: a ?host= parameter overrides the
-// one in the URL. Building a Client does not connect.
-if (databaseUrl && !["localhost", "127.0.0.1"].includes(new Client({ connectionString: databaseUrl }).host)) {
-  throw new Error("MIGRATION_TEST_DATABASE_URL must point at a local, disposable Postgres");
-}
+const databaseUrl = migrationDatabaseUrl();
 
 it.runIf(process.env.GITHUB_ACTIONS)("CI provides a database, so the tests below are not skipped there", () => {
   expect(databaseUrl).toBeTruthy();

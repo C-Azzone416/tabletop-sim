@@ -146,7 +146,7 @@ The server also runs pending migrations when it boots, and refuses to start if o
 
 ### Server tests that need Postgres
 
-`db-hardening-migration.test.ts` and `leave-after-wire-targeted.test.ts` in `packages/server/test` run against a real database. They are skipped unless `MIGRATION_TEST_DATABASE_URL` is set, and only accept a local host. Each test works in its own temporary schema and drops it afterwards. CI always runs these; to run them locally, use a disposable Postgres on a spare port, not your development database:
+`db-hardening-migration.test.ts` and `leave-after-wire-targeted.test.ts` in `packages/server/test` run against a real database. They are skipped unless `MIGRATION_TEST_DATABASE_URL` is set, and only accept a local host with the port written in the URL, so they can never fall back to the default port. Each test works in its own temporary schema and drops it afterwards. CI always runs these; to run them locally, use a disposable Postgres on a spare port, not your development database:
 
 ```bash
 export LC_ALL=C

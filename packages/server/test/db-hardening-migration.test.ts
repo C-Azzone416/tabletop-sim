@@ -5,6 +5,7 @@ import { Client } from "pg";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runMigrations } from "../../../db/migration-runner.js";
 import { EXPECTED_MIGRATIONS } from "../src/db/migrations.js";
+import { migrationDatabaseUrl } from "./migration-db-url.js";
 
 // Runs 019 against a real Postgres, because what matters about it (existing
 // rows, constraint enforcement, delete behaviour) cannot be seen in the SQL
@@ -16,12 +17,7 @@ const migrationsDir = join(dirname(fileURLToPath(import.meta.url)), "../../../db
 const before = EXPECTED_MIGRATIONS.slice(0, EXPECTED_MIGRATIONS.indexOf(MIGRATION));
 const through = [...before, MIGRATION];
 
-const databaseUrl = process.env.MIGRATION_TEST_DATABASE_URL;
-// Asks pg for the host it would really use: a ?host= parameter overrides the
-// one in the URL. Building a Client does not connect.
-if (databaseUrl && !["localhost", "127.0.0.1"].includes(new Client({ connectionString: databaseUrl }).host)) {
-  throw new Error("MIGRATION_TEST_DATABASE_URL must point at a local, disposable Postgres");
-}
+const databaseUrl = migrationDatabaseUrl();
 
 it.runIf(process.env.GITHUB_ACTIONS)("CI provides a database, so the tests below are not skipped there", () => {
   expect(databaseUrl).toBeTruthy();
