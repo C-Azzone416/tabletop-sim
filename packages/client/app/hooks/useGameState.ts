@@ -165,12 +165,6 @@ function handleServerMessage(state: GameState, msg: ServerMessage): GameState {
         wires: msg.wires,
       };
 
-    case "setup_complete":
-      return {
-        ...state,
-        game: msg.game,
-      };
-
     case "game_state": {
       const localPlayer =
         msg.players.find((p) => p.id === msg.localPlayerId) ??
@@ -239,29 +233,6 @@ function handleServerMessage(state: GameState, msg: ServerMessage): GameState {
         pendingDualCut: null,
         pendingDualCutCorrect: null,
       };
-    }
-
-    case "validation_complete":
-      return {
-        ...state,
-        game: msg.game,
-        validationTokens: [
-          ...state.validationTokens,
-          {
-            id: crypto.randomUUID(),
-            gameId: msg.game.id,
-            wireValue: msg.wireValue,
-            wireColor: msg.wireColor,
-            validatedAt: new Date().toISOString(),
-          },
-        ],
-      };
-
-    case "wire_updated": {
-      const wires = state.wires.map((w) =>
-        w.id === msg.wire.id ? msg.wire : w
-      );
-      return { ...state, wires };
     }
 
     case "game_over":

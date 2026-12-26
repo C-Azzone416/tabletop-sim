@@ -16,16 +16,6 @@ export async function createWire(
   return mapWire(rows[0]);
 }
 
-export async function createWiresBatch(
-  wires: { gameId: string; playerId: string; value: string; color: WireColor; rackPosition: number }[],
-): Promise<Wire[]> {
-  const results: Wire[] = [];
-  for (const w of wires) {
-    results.push(await createWire(w.gameId, w.playerId, w.value, w.color, w.rackPosition));
-  }
-  return results;
-}
-
 export async function getWiresByGameId(gameId: string): Promise<Wire[]> {
   const rows = await sql`
     SELECT * FROM wires WHERE game_id = ${gameId} ORDER BY player_id, rack_position

@@ -1,26 +1,3 @@
-// Detonator thresholds: how many mistakes before explosion, by player count
-// Used by Mission 1. Missions 2-8 define their own detonator in MissionConfig.
-export const DETONATOR_CONFIG: Record<number, number> = {
-  2: 4,
-  3: 5,
-  4: 6,
-};
-
-// Mission 1 wire setup: 24 blue wires, values 1-6, 4 of each
-// Legacy format — used by wire-dealer until the dealer refactor lands.
-export const MISSION_1_CONFIG = {
-  wireColor: 'blue' as const,
-  values: [1, 2, 3, 4, 5, 6],
-  copiesPerValue: 4,
-  totalWires: 24,
-  // Wires per player by player count
-  wiresPerPlayer: {
-    2: 12,
-    3: { captain: 12, others: 6 },
-    4: 6,
-  },
-} as const;
-
 // ─── Master wire set (#190) ──────────────────────────────────────────────────
 //
 // Verified against the source game's official rulebook (2026-07-25 research,

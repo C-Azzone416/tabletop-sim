@@ -26,7 +26,6 @@ Every row below is also behind the shared-secret gate described above (except `/
 | Method + path | Auth | Notes |
 |---|---|---|
 | `GET /health`, `GET /healthz` | None (intentional) | Liveness probes, no sensitive data. Also the only routes exempt from the shared-secret gate. |
-| `POST /games` | None | Stubbed, always 501 — games are actually created over WS (`create_game`) |
 | `POST /profiles` | **Invite allow-list** (`PROFILE_ALLOWLIST`, #252) | Find-or-create by name, restricted to allow-listed names; this *is* the credential-issuance step — returns `{id, name}` used as the credential thereafter |
 | `GET /profiles/:id` | **Required** — `authenticateProfile(profileId, name)`, then 403 unless `user.profileId === params.id` | Own-profile-only (#194/#204) |
 | `GET /profiles/:id/mission-outcomes` | **Required** — `authenticateProfile(profileId, name)`, then 403 unless `user.profileId === params.id` | Own-profile-only (#222/#224), same pattern as `/profiles/:id` — closes the mission-history-leak composition #194's neighboring fix called out but hadn't itself closed. |
@@ -35,7 +34,7 @@ Every row below is also behind the shared-secret gate described above (except `/
 | `POST /dev/*` (advance-turn, seed, seed-near-win, seed-solo-cut-legal, cleanup, reveal-all-tokens, hide-dev-tokens) | **Config-gated, not authenticated** — routes only registered when `ENABLE_DEV_SEED==='true' && NODE_ENV!=='production'` | No per-request credential on top; structurally absent in a correctly configured prod deploy |
 | `GET /dev/migrations-status` | Config-gated, not authenticated | Same gate as above |
 
-No server-side `/game/*` HTTP routes exist — the server only exposes `/games` (plural) and `/games/:joinCode`. The client's `/game/*` gating is a separate, client-side concern (see below).
+No server-side `/game/*` HTTP routes exist — the only game route is `GET /games/:joinCode`. Games are created over WS (`create_game`). The client's `/game/*` gating is a separate, client-side concern (see below).
 
 ## WebSocket messages (`packages/server/src/ws/message-handler.ts`, `engine/game-engine.ts`)
 

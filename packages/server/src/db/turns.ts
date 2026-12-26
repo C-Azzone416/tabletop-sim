@@ -24,13 +24,6 @@ export async function updateTurnResult(id: string, result: TurnResult): Promise<
   return mapTurn(rows[0]);
 }
 
-export async function getTurnsByGameId(gameId: string): Promise<Turn[]> {
-  const rows = await sql`
-    SELECT * FROM turns WHERE game_id = ${gameId} ORDER BY created_at
-  `;
-  return rows.map(mapTurn);
-}
-
 // #157 — clears the prior mission's turn log when the same game row starts
 // its next mission. Runs before wiresDb.deleteByGameId so the wire delete has
 // no turns left to touch: since #520, deleting a wire sets

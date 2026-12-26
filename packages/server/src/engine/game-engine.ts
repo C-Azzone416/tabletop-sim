@@ -278,7 +278,6 @@ async function endWireGameToLobby(gameId: string): Promise<void> {
   await playersDb.resetDoubleDetectorForGame(gameId);
   await playersDb.resetReadyAndSetupForGame(gameId);
   await gamesDb.clearPendingDualCut(gameId);
-  await gamesDb.clearPendingInterrogation(gameId);
   await gamesDb.updateDetonator(gameId, 0);
   await gamesDb.updateCurrentTurn(gameId, null);
   await gamesDb.updateGameStatus(gameId, 'waiting');

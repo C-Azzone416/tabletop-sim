@@ -78,14 +78,6 @@ describe("useGameState", () => {
     expect(result.current.state.wires).toEqual(wires);
   });
 
-  it("handles setup_complete message", () => {
-    const { result } = renderHook(() => useGameState());
-    const activeGame = makeGame({ id: "g1", status: "active", currentTurnPlayerId: "p1" });
-
-    act(() => { result.current.handleMessage({ type: "setup_complete", game: activeGame }); });
-    expect(result.current.state.game?.status).toBe("active");
-  });
-
   it("handles turn_result with wire updates", () => {
     const { result } = renderHook(() => useGameState());
     const wire1 = makeWire({ id: "w1", playerId: "p2", value: "3", status: "hidden" });
@@ -136,30 +128,6 @@ describe("useGameState", () => {
 
     expect(result.current.state.game?.detonatorPosition).toBe(1);
     expect(result.current.state.lastTurnResult?.turn.result).toBe("fail");
-  });
-
-  it("handles validation_complete message", () => {
-    const { result } = renderHook(() => useGameState());
-    const game = makeGame({ id: "g1", status: "active" });
-
-    act(() => { result.current.handleMessage({ type: "game_started", game, players: [], wires: [], candidates: [] }); });
-    act(() => { result.current.handleMessage({ type: "validation_complete", wireValue: "3", wireColor: "blue", game }); });
-
-    expect(result.current.state.validationTokens).toHaveLength(1);
-    expect(result.current.state.validationTokens[0].wireValue).toBe("3");
-  });
-
-  it("handles wire_updated message", () => {
-    const { result } = renderHook(() => useGameState());
-    const wire = makeWire({ id: "w1", value: "3", status: "hidden" });
-    const game = makeGame({ id: "g1", status: "active" });
-
-    act(() => { result.current.handleMessage({ type: "game_started", game, players: [], wires: [wire], candidates: [] }); });
-
-    const updatedWire = { ...wire, status: "revealed" as const };
-    act(() => { result.current.handleMessage({ type: "wire_updated", wire: updatedWire }); });
-
-    expect(result.current.state.wires[0].status).toBe("revealed");
   });
 
   it("handles game_over won", () => {

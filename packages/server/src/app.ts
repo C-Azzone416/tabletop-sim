@@ -198,14 +198,6 @@ export async function buildApp() {
   // needs to reach unauthenticated.
   app.get('/version', async () => ({ commit: process.env.RENDER_GIT_COMMIT ?? null }));
 
-  app.post('/games', async (request, reply) => {
-    const { playerName } = request.body as { playerName: string };
-    if (!playerName || typeof playerName !== 'string') {
-      return reply.status(400).send({ error: 'playerName is required' });
-    }
-    return reply.status(501).send({ error: 'Use WebSocket to create games' });
-  });
-
   // #264 — 20 requests/minute per IP by default, overridable via env for
   // whoever ends up tuning it against real traffic. Checked as its own
   // preHandler, before the route body below ever reads `name` or touches
