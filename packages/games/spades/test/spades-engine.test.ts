@@ -87,28 +87,58 @@ describe('reusable card integration', () => {
 });
 
 describe('legal card play', () => {
-  it('requires following suit', () => {
-    const club = card('clubs', '2');
-    const heart = card('hearts', 'ace');
-    const lead = { leader: 'north' as const, plays: [{ seat: 'north' as const, card: card('clubs', 'king') }] };
-    expect(validatePlay([club, heart], heart, lead, false)).toEqual({ legal: false, reason: 'must-follow-suit' });
-    expect(getLegalPlays([club, heart], lead, false)).toEqual([club]);
+  const empty: TrickState = { leader: 'north', plays: [] };
+  const lead: TrickState = {
+    leader: 'north',
+    plays: [
+      { seat: 'north', card: card('clubs', 'king') },
+      { seat: 'east', card: card('diamonds', '4') },
+    ],
+  };
+  const high = card('clubs', 'ace');
+  const low = card('clubs', '2');
+  const heart = card('hearts', '2');
+  const spade = card('spades', 'ace');
+  const hand = [spade, high, heart, low];
+
+  it('checks card ID before enforcing suit restrictions', () => {
+    const other = card('spades', 'ace');
+    const missing = { legal: false, reason: 'card-not-in-hand' };
+    expect(validatePlay(hand, other, lead, false)).toEqual(missing);
+    expect(validatePlay(hand, other, empty, false)).toEqual(missing);
+    expect(validatePlay(hand, { ...low }, lead, false)).toEqual({ legal: true });
   });
 
-  it('allows a discard when the player cannot follow suit', () => {
-    const spade = card('spades', '2');
-    const lead = { leader: 'north' as const, plays: [{ seat: 'north' as const, card: card('clubs', 'king') }] };
-    expect(validatePlay([spade], spade, lead, false)).toEqual({ legal: true });
-    expect(playBreaksSpades({ seat: 'east', card: spade }, lead)).toBe(true);
+  it('requires the first suit even after spades break', () => {
+    const reason = { legal: false, reason: 'must-follow-suit' };
+    expect(validatePlay(hand, heart, lead, false)).toEqual(reason);
+    expect(validatePlay(hand, spade, lead, true)).toEqual(reason);
+    expect(getLegalPlays(hand, lead, false)).toEqual([high, low]);
+    expect(getLegalPlays(hand, lead, true)).toEqual([high, low]);
+  });
+
+  it('allows any discard when the player cannot follow suit', () => {
+    const voidHand = [spade, heart];
+    expect(validatePlay(voidHand, spade, lead, false)).toEqual({ legal: true });
+    expect(getLegalPlays(voidHand, lead, false)).toEqual([spade, heart]);
+    expect(playBreaksSpades({ seat: 'south', card: spade }, lead)).toBe(true);
   });
 
   it('blocks leading spades before they break unless only spades remain', () => {
-    const spade = card('spades', 'ace');
-    const heart = card('hearts', '2');
-    const empty = { leader: 'north' as const, plays: [] };
-    expect(validatePlay([spade, heart], spade, empty, false)).toEqual({ legal: false, reason: 'spades-not-broken' });
+    expect(validatePlay(hand, spade, empty, false)).toEqual({ legal: false, reason: 'spades-not-broken' });
+    expect(getLegalPlays(hand, empty, false)).toEqual([high, heart, low]);
     expect(validatePlay([spade], spade, empty, false)).toEqual({ legal: true });
+    expect(getLegalPlays([spade], empty, false)).toEqual([spade]);
     expect(playBreaksSpades({ seat: 'north', card: spade }, empty)).toBe(true);
+  });
+
+  it('returns a fresh array of the original cards in order when any lead is legal', () => {
+    expect(validatePlay(hand, spade, empty, true)).toEqual({ legal: true });
+    const legal = getLegalPlays(hand, empty, true);
+    expect(legal).not.toBe(hand);
+    expect(legal).toHaveLength(hand.length);
+    hand.forEach((item, index) => expect(legal[index]).toBe(item));
+    expect(getLegalPlays([], empty, true)).toEqual([]);
   });
 });
 
@@ -157,7 +187,7 @@ describe('trick resolution', () => {
       plays: [...trumpTrick.plays.slice(0, 3), { seat: 'north', card: card('spades', 'ace') }],
     };
     expect(currentTrickWinner(trick)).toBe('north');
-    expect(resolveTrick(trick).winner).toBe('north');
+    expect(resolveTrick(trick)).toMatchObject({ winner: 'north', leadSuit: 'clubs' });
   });
 
   it('rejects a trick opened by someone other than its leader', () => {
