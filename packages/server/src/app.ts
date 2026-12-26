@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import Fastify from 'fastify';
+import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { GAME_REGISTRY, getGameById, type GameId, type ServerMessage } from '@tabletop/shared';
 import { startFlipGame, startRound } from '@tabletop/game-flip';
 import { FLIP_SCENARIOS, isFlipScenarioName } from './dev/flip-scenarios.js';
@@ -239,17 +239,22 @@ export async function buildApp() {
     }
   });
 
-  // #194 — own-profile only: a profile's {id, name} composes with #189's
-  // un-gated mission-outcomes route into a profile-enumeration + history-leak
-  // path once a profileId is known by any means, so this can't stay open.
-  app.get<{ Params: { id: string }; Querystring: { profileId?: string; name?: string } }>('/profiles/:id', async (request, reply) => {
-    const user = await authenticateProfile(request.query.profileId, request.query.name);
+  // #194/#222 — the caller must be signed in as the profile named in the URL.
+  async function requireOwnProfile(request: FastifyRequest, reply: FastifyReply) {
+    const { profileId, name } = request.query as { profileId?: string; name?: string };
+    const user = await authenticateProfile(profileId, name);
     if (!user) {
       return reply.status(401).send({ error: 'Authentication required' });
     }
-    if (user.profileId !== request.params.id) {
+    if (user.profileId !== (request.params as { id: string }).id) {
       return reply.status(403).send({ error: 'Forbidden' });
     }
+  }
+
+  // #194 — own-profile only: a profile's {id, name} composes with #189's
+  // un-gated mission-outcomes route into a profile-enumeration + history-leak
+  // path once a profileId is known by any means, so this can't stay open.
+  app.get<{ Params: { id: string }; Querystring: { profileId?: string; name?: string } }>('/profiles/:id', { preHandler: requireOwnProfile }, async (request, reply) => {
     try {
       const profile = await profilesDb.getProfileById(request.params.id);
       if (!profile) {
@@ -270,14 +275,7 @@ export async function buildApp() {
   // been closed yet. IMPORTANT: the client's useMissionOutcomes call must
   // ship credentialed (profileId/name query params) in the same window as
   // this gate, or the mission-unlock picker breaks for everyone — see #222.
-  app.get<{ Params: { id: string }; Querystring: { profileId?: string; name?: string } }>('/profiles/:id/mission-outcomes', async (request, reply) => {
-    const user = await authenticateProfile(request.query.profileId, request.query.name);
-    if (!user) {
-      return reply.status(401).send({ error: 'Authentication required' });
-    }
-    if (user.profileId !== request.params.id) {
-      return reply.status(403).send({ error: 'Forbidden' });
-    }
+  app.get<{ Params: { id: string }; Querystring: { profileId?: string; name?: string } }>('/profiles/:id/mission-outcomes', { preHandler: requireOwnProfile }, async (request, reply) => {
     try {
       const profile = await profilesDb.getProfileById(request.params.id);
       if (!profile) {
