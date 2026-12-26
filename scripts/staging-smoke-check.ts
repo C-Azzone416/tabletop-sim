@@ -9,10 +9,14 @@
  * working manual staging-testing session depends on has drifted:
  *
  *   1. Dev routes are actually registered (today's NODE_ENV incident).
- *   2. CORS still allows the stable staging origin (the #121 class of drift —
+ *   2. CORS still allows the staging client's origin (the #121 class of drift —
  *      the allowlist silently falling out of sync with the real deployed URL).
  *
- * Same probe covers both: POST /dev/seed with the stable origin as the Origin
+ * Before those, it loads the client itself: `/` and `/dev` must each return
+ * 200 with the expected page content. Sending the client URL only as an Origin
+ * header let a deleted deployment pass.
+ *
+ * Same probe covers both: POST /dev/seed with the client's origin as the Origin
  * header, then check the response status (not 404) and the
  * access-control-allow-origin response header (present, matching). Cleans up
  * the seeded game via /dev/cleanup so the smoke check doesn't leak games into
@@ -36,15 +40,23 @@
  * lets this check authenticate; a 401 is now its own distinct failure,
  * separate from the real "routes not registered" (404) case.
  *
- * Usage: npx tsx scripts/staging-smoke-check.ts <serverUrl> <stagingOrigin> [apiAccessKey]
+ * Usage: npx tsx scripts/staging-smoke-check.ts <serverUrl> <clientUrl> [apiAccessKey]
  */
 
-const [serverUrl, stagingOrigin, apiAccessKey] = process.argv.slice(2);
+const [serverUrl, clientUrl, apiAccessKey] = process.argv.slice(2);
 
-if (!serverUrl || !stagingOrigin) {
-  console.log('Usage: npx tsx scripts/staging-smoke-check.ts <serverUrl> <stagingOrigin> [apiAccessKey]');
-  console.log('Not configured — skipping (no staging URL/origin provided).');
-  process.exit(0);
+if (!serverUrl || !clientUrl) {
+  console.error('Usage: npx tsx scripts/staging-smoke-check.ts <serverUrl> <clientUrl> [apiAccessKey]');
+  console.error(`FAIL: missing ${[!serverUrl && 'server URL', !clientUrl && 'client URL'].filter(Boolean).join(' and ')}.`);
+  process.exit(1);
+}
+
+let stagingOrigin = '';
+try {
+  stagingOrigin = new URL(clientUrl).origin;
+} catch {
+  console.error(`FAIL: client URL is not a valid URL: ${clientUrl}`);
+  process.exit(1);
 }
 
 if (!apiAccessKey) {
@@ -86,7 +98,36 @@ async function waitForHealthy(): Promise<void> {
   process.exit(1);
 }
 
+// Each page with text only it renders. /dev is a 404 unless dev tools are
+// enabled, so it also catches the check being pointed at a production build.
+const CLIENT_PAGES = [
+  { path: '/', marker: '<title>Tabletop Simulator</title>' },
+  { path: '/dev', marker: 'Dev Test Panel' },
+];
+
+async function checkClientLoads(): Promise<void> {
+  for (const { path, marker } of CLIENT_PAGES) {
+    const url = `${stagingOrigin}${path}`;
+    // Redirects are not followed: a sign-in wall answering 200 is not the site.
+    const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(30_000) }).catch((err) => {
+      console.error(`FAIL: ${url} did not load: ${err instanceof Error ? err.message : err}`);
+      process.exit(1);
+    });
+    if (res.status !== 200) {
+      const vercelError = res.headers.get('x-vercel-error');
+      console.error(`FAIL: ${url} -> ${res.status}${vercelError ? ` (${vercelError})` : ''}, expected 200.`);
+      process.exit(1);
+    }
+    if (!(await res.text()).includes(marker)) {
+      console.error(`FAIL: ${url} -> 200 but the page does not contain "${marker}".`);
+      process.exit(1);
+    }
+    console.log(`OK: ${url} -> 200, page contains "${marker}"`);
+  }
+}
+
 async function run(): Promise<void> {
+  await checkClientLoads();
   await waitForHealthy();
 
   const seedRes = await fetch(`${serverUrl}/dev/seed`, {
@@ -125,7 +166,7 @@ async function run(): Promise<void> {
     console.error(
       `FAIL: POST ${serverUrl}/dev/seed did not return a matching CORS header for Origin: ${stagingOrigin}.\n` +
       `  Observed access-control-allow-origin: ${allowOrigin ?? '(none)'}\n` +
-      `  Check CORS_ORIGINS on this deployment matches the real staging URL.`
+      `  Check CORS_ORIGINS on this deployment allows the real staging client URL.`
     );
     process.exit(1);
   }
@@ -154,7 +195,7 @@ async function run(): Promise<void> {
 
   await checkMigrationsCurrent();
 
-  console.log('\nSmoke check passed: dev routes registered, CORS allows the stable staging origin, schema is current.');
+  console.log('\nSmoke check passed: client pages load, dev routes registered, CORS allows the client origin, schema is current.');
 }
 
 // #141 — assert the DB this deployment is actually talking to has every
