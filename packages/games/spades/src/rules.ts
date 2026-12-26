@@ -48,6 +48,21 @@ function containsCard(hand: readonly CardInstance[], card: CardInstance): boolea
   return hand.some((candidate) => candidate.id === card.id);
 }
 
+function getSuitRule(
+  hand: readonly CardInstance[],
+  trick: TrickState,
+  spadesBroken: boolean,
+): (suit: StandardSuit) => LegalPlayResult['reason'] {
+  const leadSuit = trick.plays[0]?.card.suit;
+  if (leadSuit && hand.some((card) => card.suit === leadSuit)) {
+    return (suit) => suit === leadSuit ? undefined : 'must-follow-suit';
+  }
+  if (!leadSuit && !spadesBroken && hand.some((card) => card.suit !== 'spades')) {
+    return (suit) => suit === 'spades' ? 'spades-not-broken' : undefined;
+  }
+  return () => undefined;
+}
+
 export function validatePlay(
   hand: readonly CardInstance[],
   card: CardInstance,
@@ -56,21 +71,9 @@ export function validatePlay(
 ): LegalPlayResult {
   if (!containsCard(hand, card)) return { legal: false, reason: 'card-not-in-hand' };
 
-  const leadSuit = trick.plays[0]?.card.suit;
-  if (leadSuit) {
-    const canFollow = hand.some((candidate) => candidate.suit === leadSuit);
-    if (canFollow && card.suit !== leadSuit) {
-      return { legal: false, reason: 'must-follow-suit' };
-    }
-    return { legal: true };
-  }
-
-  if (card.suit === 'spades' && !spadesBroken) {
-    const hasNonSpade = hand.some((candidate) => candidate.suit !== 'spades');
-    if (hasNonSpade) return { legal: false, reason: 'spades-not-broken' };
-  }
-
-  return { legal: true };
+  const reasonForSuit = getSuitRule(hand, trick, spadesBroken);
+  const reason = reasonForSuit(card.suit);
+  return reason ? { legal: false, reason } : { legal: true };
 }
 
 export function getLegalPlays(
@@ -78,7 +81,8 @@ export function getLegalPlays(
   trick: TrickState,
   spadesBroken: boolean,
 ): CardInstance[] {
-  return hand.filter((card) => validatePlay(hand, card, trick, spadesBroken).legal);
+  const reasonForSuit = getSuitRule(hand, trick, spadesBroken);
+  return hand.filter((card) => !reasonForSuit(card.suit));
 }
 
 export function playBreaksSpades(play: TrickPlay, trick: TrickState): boolean {
