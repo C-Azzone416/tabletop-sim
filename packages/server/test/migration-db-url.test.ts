@@ -13,7 +13,9 @@ describe("assertDisposableDatabaseUrl", () => {
   it.each([
     "postgresql://postgres@localhost/postgres",
     "postgresql://localhost/tabletop",
-  ])("rejects %s, which names no port", (url) => {
+    "postgresql://postgres@localhost:0/postgres",
+    "postgresql://postgres@localhost/postgres?port=5432&port=",
+  ])("rejects %s, which names no usable port", (url) => {
     expect(() => assertDisposableDatabaseUrl(url)).toThrow(/port/);
   });
 

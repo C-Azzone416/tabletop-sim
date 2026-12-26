@@ -13,8 +13,9 @@ export function assertDisposableDatabaseUrl(url: string): void {
   // Without a port, pg falls back to PGPORT or 5432: whatever real database
   // happens to be there.
   const parsed = new URL(url);
-  const port = parsed.searchParams.get("port") || parsed.port;
-  if (!port || Number(port) !== client.port) {
+  // pg reads the last of repeated parameters.
+  const port = parsed.searchParams.getAll("port").at(-1) ?? parsed.port;
+  if (!(Number(port) > 0) || Number(port) !== client.port) {
     throw new Error("MIGRATION_TEST_DATABASE_URL must name its port explicitly");
   }
 }
