@@ -8,7 +8,7 @@ co-operative wire-cutting game and Flip, a press-your-luck card game.
 | Path | What it is |
 |---|---|
 | `packages/client` | Next.js web client (Vercel) |
-| `packages/server` | Fastify + WebSocket game server (Render) |
+| `packages/server` | Fastify + WebSocket game server (Render); dev-only routes in `src/dev` |
 | `packages/shared` | Types, constants and message protocol used by both |
 | `packages/cards` | Standard 52-card deck helpers |
 | `packages/games/flip`, `packages/games/spades` | Game rules as workspace packages. Spades is not playable yet |
