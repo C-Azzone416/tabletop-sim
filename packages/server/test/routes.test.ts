@@ -7,7 +7,6 @@ vi.mock("../src/db/profiles.js", () => ({
   getProfileByName: vi.fn(),
   getProfileById: vi.fn(),
   createProfile: vi.fn(),
-  updateProfile: vi.fn(),
 }));
 
 vi.mock("../src/db/games.js", () => ({
@@ -50,7 +49,6 @@ vi.mock("../src/db/wires.js", () => ({
   getWiresByPlayerId: vi.fn(),
   getWiresByGameId: vi.fn(),
   createWire: vi.fn(),
-  createWiresBatch: vi.fn(),
   getWireById: vi.fn(),
   updateWireStatus: vi.fn(),
   updateWirePlayer: vi.fn(),
@@ -593,22 +591,6 @@ describe("routes", () => {
 
       expect(res.statusCode).toBe(500);
       expect(res.json()).toEqual({ error: "Internal server error" });
-    });
-  });
-
-  describe("POST /games", () => {
-    it("returns 400 when playerName is missing", async () => {
-      const res = await app.inject({ method: "POST", url: "/games", payload: {} });
-
-      expect(res.statusCode).toBe(400);
-      expect(res.json()).toEqual({ error: "playerName is required" });
-    });
-
-    it("returns 501 (unimplemented, use WebSocket) when playerName is present", async () => {
-      const res = await app.inject({ method: "POST", url: "/games", payload: { playerName: "Alice" } });
-
-      expect(res.statusCode).toBe(501);
-      expect(res.json()).toEqual({ error: "Use WebSocket to create games" });
     });
   });
 

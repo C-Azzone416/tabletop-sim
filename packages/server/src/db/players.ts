@@ -94,13 +94,6 @@ export async function markPlayerReady(id: string): Promise<Player> {
   return mapPlayer(rows[0]);
 }
 
-export async function markSetupDone(id: string): Promise<Player> {
-  const rows = await sql`
-    UPDATE players SET setup_done = TRUE WHERE id = ${id} RETURNING *
-  `;
-  return mapPlayer(rows[0]);
-}
-
 // #157 — double detector is a once-per-mission ability; the same game row
 // carrying into its next mission needs every seated player's usage cleared.
 export async function resetDoubleDetectorForGame(gameId: string): Promise<void> {

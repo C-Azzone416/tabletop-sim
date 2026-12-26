@@ -26,9 +26,6 @@ export interface Game {
   joinCode: string;
   detonatorPosition: number;
   detonatorMax: number;
-  pendingInterrogationAskerId: string | null;
-  pendingInterrogationAnswererId: string | null;
-  pendingInterrogationWireId: string | null;
   pendingDualCutWireId: string | null;
   pendingDualCutProposerId: string | null;
   pendingDualCutGuessedValue: string | null;
@@ -231,7 +228,6 @@ export type ServerMessage =
   | { type: 'game_created'; game: Game; player: Player; lobbyConfig: LobbyConfigValue | null }
   | { type: 'joined_game'; game: Game; player: Player; players: Player[]; lobbyConfig: LobbyConfigValue | null }
   | { type: 'game_started'; game: Game; players: Player[]; wires: Wire[]; candidates: WireCandidate[] }
-  | { type: 'setup_complete'; game: Game }
   // #382 — the wire game's shape, unchanged. `flip` is absent on this path.
   //
   // #329 QA finding (#505) — `lobbyConfig` belongs on `game_state`, not
@@ -266,8 +262,6 @@ export type ServerMessage =
   | { type: 'dual_cut_proposed'; proposingPlayerId: string; targetPlayerId: string; targetWireId: string; targetWireRackPosition: number; guessedValue: string }
   | { type: 'dual_cut_correct'; targetWireId: string; targetWireRackPosition: number; targetWireColor: WireColor }
   | { type: 'turn_result'; turn: Turn; game: Game; updatedWires: Wire[] }
-  | { type: 'validation_complete'; wireValue: string; wireColor: WireColor; game: Game }
-  | { type: 'wire_updated'; wire: Wire }
   | { type: 'players_updated'; players: Player[] }
   | { type: 'game_over'; result: 'won' | 'lost'; reason: string }
   // #431 — the "someone left" notice channel for a non-host departure

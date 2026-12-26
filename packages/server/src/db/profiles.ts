@@ -26,14 +26,6 @@ export async function getProfileByName(name: string): Promise<PlayerProfile | nu
   return rows[0] ? mapProfile(rows[0]) : null;
 }
 
-export async function updateProfile(id: string, name: string, avatar?: string): Promise<PlayerProfile> {
-  const rows = await sql`
-    UPDATE player_profiles SET name = ${name}, avatar = ${avatar ?? null}
-    WHERE id = ${id} RETURNING *
-  `;
-  return mapProfile(rows[0]);
-}
-
 function mapProfile(row: Record<string, unknown>): PlayerProfile {
   return {
     id: row.id as string,

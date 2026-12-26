@@ -14,8 +14,6 @@ vi.mock("../src/db/games.js", () => ({
   updateDetonatorMax: vi.fn(),
   updateMission: vi.fn(),
   updateMaxPlayers: vi.fn(),
-  setPendingInterrogation: vi.fn(),
-  clearPendingInterrogation: vi.fn(),
   setPendingDualCut: vi.fn(),
   clearPendingDualCut: vi.fn(),
   deleteGame: vi.fn(),
@@ -28,7 +26,6 @@ vi.mock("../src/db/players.js", () => ({
   getPlayerProfileId: vi.fn(),
   getPlayerProfileIdsByGameId: vi.fn(),
   markDoubleDetectorUsed: vi.fn(),
-  markSetupDone: vi.fn(),
   resetDoubleDetectorForGame: vi.fn(),
   deletePlayer: vi.fn(),
   renumberSeats: vi.fn(),
@@ -60,7 +57,6 @@ vi.mock("../src/db/tokens.js", () => ({
 vi.mock("../src/db/turns.js", () => ({
   createTurn: vi.fn(),
   updateTurnResult: vi.fn(),
-  getTurnsByGameId: vi.fn(),
   deleteByGameId: vi.fn(),
 }));
 
@@ -2433,7 +2429,6 @@ describe("game-engine", () => {
           expect(mockPlayersDb.resetDoubleDetectorForGame).toHaveBeenCalledWith("g1");
           expect(mockPlayersDb.resetReadyAndSetupForGame).toHaveBeenCalledWith("g1");
           expect(mockGamesDb.clearPendingDualCut).toHaveBeenCalledWith("g1");
-          expect(mockGamesDb.clearPendingInterrogation).toHaveBeenCalledWith("g1");
 
           // The room reaches a genuine, restartable 'waiting' state — no
           // pending turn or detonator progress bleeding into the next deal.
