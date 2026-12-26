@@ -112,7 +112,7 @@ npx playwright test
 
 `playwright.config.ts` always starts its own server + client processes — it never reuses whatever is already listening on 3000/3001 (fixed by #261; that used to be silent, shared-machine-hostile behavior). **This means two agents/sessions can't both run the suite against the default ports at the same time** — the second one will fail loudly with a port-already-in-use error from the process it tries to start, not a confusing empty game lobby.
 
-To run concurrently, give each session its own ports — both the client's and server's actual listening port are derived from these two URLs, not hardcoded, so this is enough on its own:
+To run concurrently, give each session its own ports — both the client's and server's actual listening port are derived from these two URLs, not hardcoded.
 
 Set `CORS_ORIGINS` to the client's origin whenever you change the client port (it defaults to `http://localhost:3000` only). Without it the game lobbies come up empty with no on-page error. The client also has the server URL compiled in, so rebuild it first, then run the suite:
 
