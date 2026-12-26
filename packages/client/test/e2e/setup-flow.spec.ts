@@ -228,7 +228,7 @@ test("POST /dev/advance-turn rotates current player in UI", async ({ page }) => 
       data: { joinCode: seed.joinCode },
     });
     expect(advRes.ok()).toBeTruthy();
-    // Response field is `playerName` (see packages/server/src/app.ts's
+    // Response field is `playerName` (see packages/server/src/dev/routes.ts's
     // /dev/advance-turn handler) — not `currentPlayerName`. The prior
     // mismatch silently destructured undefined, producing a real timeout
     // ("Waiting for undefined...") that looked like a WS-broadcast bug but

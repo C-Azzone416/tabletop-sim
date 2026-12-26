@@ -19,7 +19,7 @@ Before #252, `POST /profiles` — the credential-issuance step everything else i
 
 **Enumeration rate limit (#264):** `POST /profiles`' three distinct status codes (200 existing / 201 created / 403 not-allow-listed) are a status-code oracle for `PROFILE_ALLOWLIST` membership, reachable by anyone who already holds the shared secret. A per-IP fixed-window limiter (`PROFILES_RATE_LIMIT_MAX`/`PROFILES_RATE_LIMIT_WINDOW_MS`, default 20/minute) sits in front of the route as its own `preHandler` — checked before the handler reads the request body at all, so the limiter itself can never become a second oracle keyed on which name was being probed. `request.ip` requires `trustProxy: 1` on the Fastify instance (numeric — trust exactly one hop) to resolve to something the caller can't fully forge; `trustProxy: true` shipped first and was wrong (#279 — trusts the whole X-Forwarded-For chain and reads the attacker-controlled leftmost entry, so the limiter didn't limit anyone who changed the header). See the comment on `buildApp()`'s Fastify constructor for the still-open question of whether 1 is exactly the right hop count against Render's real edge topology.
 
-## HTTP routes (`packages/server/src/app.ts`)
+## HTTP routes (`packages/server/src/app.ts`, `/dev/*` in `src/dev/routes.ts`)
 
 Every row below is also behind the shared-secret gate described above (except `/health`/`/healthz`); it's omitted from each row's "Auth" column to avoid repeating it 8 times, but it is enforced first, on every request.
 
@@ -32,7 +32,7 @@ Every row below is also behind the shared-secret gate described above (except `/
 | `GET /games/:joinCode` | **Required** — `authenticateProfile`, then 403 unless requester's profileId is seated in that game | Returns game state + all seated players' id/name/seatOrder (#194/#204) |
 | `GET /ws` (upgrade) | **Required** — `authenticateUpgrade(request)`; closes 4001 if unauthenticated | Gates all further WS traffic on this connection |
 | `POST /dev/*` (advance-turn, seed, seed-near-win, seed-solo-cut-legal, cleanup, reveal-all-tokens, hide-dev-tokens) | **Config-gated, not authenticated** — routes only registered when `ENABLE_DEV_SEED==='true' && NODE_ENV!=='production'` | No per-request credential on top; structurally absent in a correctly configured prod deploy |
-| `GET /dev/migrations-status` | Config-gated, not authenticated | Same gate as above |
+| `GET /dev/migrations-status`, `GET /dev/flip-scenarios` | Config-gated, not authenticated | Same gate as above |
 
 No server-side `/game/*` HTTP routes exist — the only game route is `GET /games/:joinCode`. Games are created over WS (`create_game`). The client's `/game/*` gating is a separate, client-side concern (see below).
 
