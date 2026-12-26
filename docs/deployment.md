@@ -1,0 +1,52 @@
+# Deployment
+
+The two halves deploy separately. A green PR shows the code is correct; it does
+not show that the change reached a running environment.
+
+## Client (Vercel)
+
+`.github/workflows/deploy-vercel.yml` builds and deploys with the Vercel CLI,
+using `vercel.json` (builds `shared`, then `client`).
+
+- Push to `main`: production.
+- Push to `develop`, and non-draft pull requests: preview. A PR preview is built
+  from the branch head, not from the merge with its base.
+- Changes that only touch Markdown or `docs/` are not deployed.
+
+## Server (Render)
+
+`render.yaml` describes the `tabletop-sim-dev` service, which follows `develop`.
+It runs `npm ci && npm run build:server`, then `npm run start -w packages/server`.
+A Blueprint only takes effect if the Render service is connected to it, so check
+the dashboard if the two seem to disagree. The production server's settings live
+in the Render dashboard and are not described in this repo.
+
+Migrations run when the server boots, and a failed migration stops the boot.
+Only `dist/index.js` runs them, so never start from `dist/app.js`, and keep the
+repo-root `db/` directory in the deployed tree.
+
+After a push to `develop`, the Staging Smoke Check workflow waits for the server
+to report that commit at `/version`.
+
+## Checklists
+
+**Adding a workspace package**
+
+- [ ] Add it to `build:server` in dependency order if the server depends on it,
+      and to `build` otherwise
+- [ ] Add it to the build steps in `.github/workflows/ci.yml`
+- [ ] Add it to `vercel.json` if the client depends on it
+- [ ] Run `npm run check:build-order`
+- [ ] Confirm the deploy itself succeeded, not just the PR checks
+
+**Adding a migration** (see also [local-dev.md](local-dev.md#adding-a-new-migration))
+
+- [ ] Register it in `db/migrate.ts` and `packages/server/src/db/migrations.ts`
+- [ ] Confirm the server booted after the deploy
+
+**Adding an environment variable**
+
+- [ ] Document it in the package's `.env.example` (`npm run check:env-parity`)
+- [ ] Set it on Vercel and Render separately
+- [ ] `NEXT_PUBLIC_*` values are compiled into the client at build time, and
+      Vercel keeps a separate value per environment
