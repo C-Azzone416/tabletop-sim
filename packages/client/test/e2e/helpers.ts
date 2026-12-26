@@ -257,7 +257,7 @@ export function playerContainer(page: Page, name: string): Locator {
  * opponent's true hidden value is readable off the wire's own
  * data-wire-value attribute even though the wire itself renders as
  * data-wire-status="hidden"; see Wire.tsx and seedDevGame in
- * packages/server/src/app.ts).
+ * packages/server/src/dev/routes.ts).
  *
  * A shared value is exactly what's needed to drive a full Dual Cut: the
  * local player can guess the opponent's wire correctly (propose), and — once

@@ -1884,7 +1884,7 @@ describe("routes", () => {
       delete process.env.PROFILE_ALLOWLIST;
     });
 
-    it("does not register /dev/seed, /dev/reveal-all-tokens, /dev/hide-dev-tokens, /dev/seed-near-win, /dev/seed-solo-cut-legal, /dev/advance-turn, /dev/cleanup, or /dev/migrations-status when NODE_ENV is production, even if ENABLE_DEV_SEED is true", async () => {
+    it("does not register /dev/seed, /dev/reveal-all-tokens, /dev/hide-dev-tokens, /dev/seed-near-win, /dev/seed-solo-cut-legal, /dev/advance-turn, /dev/cleanup, /dev/flip-scenarios, or /dev/migrations-status when NODE_ENV is production, even if ENABLE_DEV_SEED is true", async () => {
       process.env.ENABLE_DEV_SEED = "true";
       process.env.NODE_ENV = "production";
       process.env.API_ACCESS_KEY = "test-key";
@@ -1909,6 +1909,8 @@ describe("routes", () => {
       expect(advanceRes.statusCode).toBe(404);
       expect(cleanupRes.statusCode).toBe(404);
       expect(migrationsStatusRes.statusCode).toBe(404);
+      const scenariosRes = await prodApp.inject({ method: "GET", url: "/dev/flip-scenarios", headers });
+      expect(scenariosRes.statusCode).toBe(404);
 
       await prodApp.close();
     });

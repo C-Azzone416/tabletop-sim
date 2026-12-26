@@ -28,7 +28,7 @@ import {
 //      value to match (blue wires) or the color to match (yellow wires).
 //
 // Since /dev/seed pre-places an info token on every wire for every player
-// (seedDevGame in packages/server/src/app.ts), the true value of an
+// (seedDevGame in packages/server/src/dev/routes.ts), the true value of an
 // opponent's hidden wire is readable from that wire's info-token badge
 // (Wire.tsx's data-testid="wire-info-token") even though the wire's own
 // value field is redacted server-side. findDualCutOpportunity() uses this

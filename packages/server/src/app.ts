@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
-import { getGameById, type ServerMessage } from '@tabletop/shared';
+import type { ServerMessage } from '@tabletop/shared';
 import cors from '@fastify/cors';
 import websocket from '@fastify/websocket';
 import * as gamesDb from './db/games.js';

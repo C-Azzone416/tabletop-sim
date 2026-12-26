@@ -32,7 +32,7 @@ Every row below is also behind the shared-secret gate described above (except `/
 | `GET /games/:joinCode` | **Required** — `authenticateProfile`, then 403 unless requester's profileId is seated in that game | Returns game state + all seated players' id/name/seatOrder (#194/#204) |
 | `GET /ws` (upgrade) | **Required** — `authenticateUpgrade(request)`; closes 4001 if unauthenticated | Gates all further WS traffic on this connection |
 | `POST /dev/*` (advance-turn, seed, seed-near-win, seed-solo-cut-legal, cleanup, reveal-all-tokens, hide-dev-tokens) | **Config-gated, not authenticated** — routes only registered when `ENABLE_DEV_SEED==='true' && NODE_ENV!=='production'` | No per-request credential on top; structurally absent in a correctly configured prod deploy |
-| `GET /dev/migrations-status` | Config-gated, not authenticated | Same gate as above |
+| `GET /dev/migrations-status`, `GET /dev/flip-scenarios` | Config-gated, not authenticated | Same gate as above |
 
 No server-side `/game/*` HTTP routes exist — the only game route is `GET /games/:joinCode`. Games are created over WS (`create_game`). The client's `/game/*` gating is a separate, client-side concern (see below).
 
