@@ -1,5 +1,5 @@
 import type { WebSocket } from 'ws';
-import type { ClientMessage, GameId, LobbyConfigValue, ServerMessage } from '@tabletop/shared';
+import type { ClientMessage, Game, GameId, LobbyConfigValue, ServerMessage, Turn, Wire } from '@tabletop/shared';
 import { DEV_SEAT_SWITCH_CLOSE_CODE, isAvailableGameId } from '@tabletop/shared';
 import * as engine from '../engine/game-engine.js';
 import * as gamesDb from '../db/games.js';
@@ -443,6 +443,22 @@ async function handleProposeDualCut(socket: WebSocket, targetWireId: string, gue
   connManager.broadcastToGame(info.gameId, notification);
 }
 
+// Each player gets the turn with only the wire values they may see.
+function sendTurnResult(gameId: string, turn: Turn, game: Game, updatedWires: Wire[]): void {
+  for (const [playerId, playerSocket] of connManager.getGameSockets(gameId)) {
+    const response: ServerMessage = { type: 'turn_result', turn, game, updatedWires: buildPlayerView(updatedWires, playerId) };
+    playerSocket.send(JSON.stringify(response));
+  }
+}
+
+// Announces a finished game and returns its outcome; null while play continues.
+function announceGameOver(gameId: string, game: Game, lostReason: string): 'won' | 'explosion' | null {
+  if (game.status !== 'won' && game.status !== 'lost') return null;
+  const reason = game.status === 'won' ? 'All wires cut!' : lostReason;
+  connManager.broadcastToGame(gameId, { type: 'game_over', result: game.status, reason });
+  return game.status === 'won' ? 'won' : 'explosion';
+}
+
 async function handleRespondDualCut(socket: WebSocket, accepted: boolean): Promise<ActionResult> {
   const info = connManager.getConnectionInfo(socket);
   if (!info) throw new Error('Not connected to a game');
@@ -485,26 +501,14 @@ async function handleRespondDualCut(socket: WebSocket, accepted: boolean): Promi
 
   // Fail or game_over
   const { turn, game, updatedWires } = result;
-  const gameSockets = connManager.getGameSockets(info.gameId);
-  for (const [playerId, playerSocket] of gameSockets) {
-    const playerWireView = buildPlayerView(updatedWires, playerId);
-    const response: ServerMessage = { type: 'turn_result', turn, game, updatedWires: playerWireView };
-    playerSocket.send(JSON.stringify(response));
-  }
+  sendTurnResult(info.gameId, turn, game, updatedWires);
 
   const updatedGame = await gamesDb.getGameById(info.gameId);
   if (updatedGame) {
     await broadcastGameState(info.gameId, updatedGame);
   }
 
-  if (game.status === 'won' || game.status === 'lost') {
-    const reason = game.status === 'won' ? 'All wires cut!' : 'Wrong guess cost the last life!';
-    connManager.broadcastToGame(info.gameId, { type: 'game_over', result: game.status, reason });
-  }
-
-  if (game.status === 'lost') return 'explosion';
-  if (game.status === 'won') return 'won';
-  return 'fail';
+  return announceGameOver(info.gameId, game, 'Wrong guess cost the last life!') ?? 'fail';
 }
 
 async function handleCompleteDualCut(socket: WebSocket, ownWireId: string): Promise<ActionResult> {
@@ -516,26 +520,14 @@ async function handleCompleteDualCut(socket: WebSocket, ownWireId: string): Prom
     'executeCompleteDualCut',
   );
 
-  const gameSockets = connManager.getGameSockets(info.gameId);
-  for (const [playerId, playerSocket] of gameSockets) {
-    const playerWireView = buildPlayerView(updatedWires, playerId);
-    const response: ServerMessage = { type: 'turn_result', turn, game, updatedWires: playerWireView };
-    playerSocket.send(JSON.stringify(response));
-  }
+  sendTurnResult(info.gameId, turn, game, updatedWires);
 
   const updatedGame = await gamesDb.getGameById(info.gameId);
   if (updatedGame) {
     await broadcastGameState(info.gameId, updatedGame);
   }
 
-  if (game.status === 'won' || game.status === 'lost') {
-    const reason = game.status === 'won' ? 'All wires cut!' : 'Detonator reached skull!';
-    connManager.broadcastToGame(info.gameId, { type: 'game_over', result: game.status, reason });
-  }
-
-  if (game.status === 'lost') return 'explosion';
-  if (game.status === 'won') return 'won';
-  return 'success';
+  return announceGameOver(info.gameId, game, 'Detonator reached skull!') ?? 'success';
 }
 
 async function handleSoloCut(socket: WebSocket, wireValue: string): Promise<ActionResult> {
@@ -544,21 +536,9 @@ async function handleSoloCut(socket: WebSocket, wireValue: string): Promise<Acti
 
   const { turn, game, updatedWires } = await withTimeout(engine.executeSoloCut(info.gameId, info.playerId, wireValue), 'executeSoloCut');
 
-  const gameSockets = connManager.getGameSockets(info.gameId);
-  for (const [playerId, playerSocket] of gameSockets) {
-    const playerWireView = buildPlayerView(updatedWires, playerId);
-    const response: ServerMessage = { type: 'turn_result', turn, game, updatedWires: playerWireView };
-    playerSocket.send(JSON.stringify(response));
-  }
+  sendTurnResult(info.gameId, turn, game, updatedWires);
 
-  if (game.status === 'won' || game.status === 'lost') {
-    const reason = game.status === 'won' ? 'All wires cut!' : 'Detonator reached skull!';
-    connManager.broadcastToGame(info.gameId, { type: 'game_over', result: game.status, reason });
-  }
-
-  if (game.status === 'lost') return 'explosion';
-  if (game.status === 'won') return 'won';
-  return 'success';
+  return announceGameOver(info.gameId, game, 'Detonator reached skull!') ?? 'success';
 }
 
 async function handleDoubleDetector(socket: WebSocket, targetWireId: string, targetWireId2: string): Promise<void> {
@@ -582,12 +562,7 @@ async function handleRevealReds(socket: WebSocket): Promise<void> {
   const { turn, game, updatedWires } = await withTimeout(engine.executeRevealReds(info.gameId, info.playerId), 'executeRevealReds');
 
   // Broadcast revealed wires — everyone sees red values now (owner sees via 'revealed' status)
-  const gameSockets = connManager.getGameSockets(info.gameId);
-  for (const [playerId, playerSocket] of gameSockets) {
-    const playerWireView = buildPlayerView(updatedWires, playerId);
-    const response: ServerMessage = { type: 'turn_result', turn, game, updatedWires: playerWireView };
-    playerSocket.send(JSON.stringify(response));
-  }
+  sendTurnResult(info.gameId, turn, game, updatedWires);
 }
 
 async function handlePlayerReady(socket: WebSocket): Promise<void> {
