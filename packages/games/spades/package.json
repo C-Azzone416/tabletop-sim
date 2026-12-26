@@ -14,8 +14,8 @@
     "@tabletop/shared": "*"
   },
   "devDependencies": {
-    "@vitest/coverage-v8": "^4.1.1",
+    "@vitest/coverage-v8": "^4.1.12",
     "typescript": "^5",
-    "vitest": "^4.1.1"
+    "vitest": "^4.1.12"
   }
 }
