@@ -27,9 +27,10 @@ Only `dist/index.js` runs them, so never start from `dist/app.js`, and keep the
 repo-root `db/` directory in the deployed tree.
 
 After a push to `develop`, the Staging Smoke Check workflow loads the client
-deployment (`/` and `/dev`), probes the server's dev routes, and waits for the
+deployment (`/`, `/dev`, and their scripts and stylesheets), probes the server's dev routes, and waits for the
 server to report that commit at `/version`. The client has no stable staging
-URL, so the workflow reads it from the Deploy to Vercel run's log.
+URL, so the workflow reads it from the Deploy to Vercel run's log. It does not
+run any JavaScript, so it does not show that the app works in a browser.
 
 ## Checklists
 

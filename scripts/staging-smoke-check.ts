@@ -14,7 +14,10 @@
  *
  * Before those, it loads the client itself: `/` and `/dev` must each return
  * 200 with the expected page content. Sending the client URL only as an Origin
- * header let a deleted deployment pass.
+ * header let a deleted deployment pass. The scripts and stylesheets each page
+ * references are fetched too, so HTML over a broken or missing bundle fails.
+ * Nothing is executed: a bundle that downloads but crashes in the browser
+ * still passes.
  *
  * Same probe covers both: POST /dev/seed with the client's origin as the Origin
  * header, then check the response status (not 404) and the
@@ -105,7 +108,48 @@ const CLIENT_PAGES = [
   { path: '/dev', marker: 'Dev Test Panel' },
 ];
 
+function attribute(tag: string, name: string): string | undefined {
+  const match = tag.match(new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i'));
+  return (match?.[1] ?? match?.[2])?.replaceAll('&amp;', '&');
+}
+
+// The same-origin scripts and stylesheets a page references.
+function referencedAssets(html: string, pageUrl: string): { scripts: string[]; stylesheets: string[] } {
+  const scripts: string[] = [];
+  const stylesheets: string[] = [];
+  for (const [tag, name] of html.replace(/<!--[\s\S]*?-->/g, '').matchAll(/<(script|link)\b[^>]*>/gi)) {
+    const isScript = name.toLowerCase() === 'script';
+    if (!isScript && attribute(tag, 'rel')?.toLowerCase() !== 'stylesheet') continue;
+    const reference = attribute(tag, isScript ? 'src' : 'href');
+    if (!reference) continue;
+    const asset = new URL(reference, pageUrl);
+    if (asset.origin === stagingOrigin) (isScript ? scripts : stylesheets).push(asset.href);
+  }
+  return { scripts, stylesheets };
+}
+
+async function checkAsset(url: string): Promise<void> {
+  const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(30_000) }).catch((err) => {
+    console.error(`FAIL: asset ${url} did not load: ${err instanceof Error ? err.message : err}`);
+    process.exit(1);
+  });
+  if (res.status !== 200) {
+    console.error(`FAIL: asset ${url} -> ${res.status}, expected 200.`);
+    process.exit(1);
+  }
+  const body = await res.text();
+  if (!body.trim()) {
+    console.error(`FAIL: asset ${url} -> 200 but is empty.`);
+    process.exit(1);
+  }
+  if (res.headers.get('content-type')?.includes('text/html') || body.trimStart().startsWith('<')) {
+    console.error(`FAIL: asset ${url} -> 200 but returned HTML instead of the asset.`);
+    process.exit(1);
+  }
+}
+
 async function checkClientLoads(): Promise<void> {
+  const checked = new Set<string>();
   for (const { path, marker } of CLIENT_PAGES) {
     const url = `${stagingOrigin}${path}`;
     // Redirects are not followed: a sign-in wall answering 200 is not the site.
@@ -118,11 +162,27 @@ async function checkClientLoads(): Promise<void> {
       console.error(`FAIL: ${url} -> ${res.status}${vercelError ? ` (${vercelError})` : ''}, expected 200.`);
       process.exit(1);
     }
-    if (!(await res.text()).includes(marker)) {
+    const html = await res.text();
+    if (!html.includes(marker)) {
       console.error(`FAIL: ${url} -> 200 but the page does not contain "${marker}".`);
       process.exit(1);
     }
     console.log(`OK: ${url} -> 200, page contains "${marker}"`);
+
+    const { scripts, stylesheets } = referencedAssets(html, url);
+    if (scripts.length === 0 || stylesheets.length === 0) {
+      console.error(
+        `FAIL: ${url} references ${scripts.length} script(s) and ${stylesheets.length} stylesheet(s) ` +
+        'on its own origin, expected at least one of each.'
+      );
+      process.exit(1);
+    }
+    const unchecked = [...new Set([...scripts, ...stylesheets])].filter((asset) => !checked.has(asset));
+    for (const asset of unchecked) {
+      await checkAsset(asset);
+      checked.add(asset);
+    }
+    console.log(`OK: ${url} assets load (${unchecked.length} fetched, others already checked)`);
   }
 }
 
@@ -195,7 +255,7 @@ async function run(): Promise<void> {
 
   await checkMigrationsCurrent();
 
-  console.log('\nSmoke check passed: client pages load, dev routes registered, CORS allows the client origin, schema is current.');
+  console.log('\nSmoke check passed: client pages and their assets load, dev routes registered, CORS allows the client origin, schema is current.');
 }
 
 // #141 — assert the DB this deployment is actually talking to has every
