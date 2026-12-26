@@ -35,7 +35,8 @@ to report that commit at `/version`.
 
 - [ ] Add it to `build:server` in dependency order if the server depends on it,
       and to `build` otherwise
-- [ ] Add it to the build steps in `.github/workflows/ci.yml`
+- [ ] CI builds the server side through `build:server`; a client-only package
+      also needs a build step in `.github/workflows/ci.yml`
 - [ ] Add it to `vercel.json` if the client depends on it
 - [ ] Run `npm run check:build-order`
 - [ ] Confirm the deploy itself succeeded, not just the PR checks
