@@ -98,48 +98,39 @@ describe("GameBoard", () => {
     expect(screen.getByText("Active")).toBeInTheDocument();
   });
 
-  it("shows success turn result", () => {
-    const turn = makeTurn({ result: "success" });
+  it.each([
+    ["double_detector", "success", "Wires match!"],
+    ["double_detector", "fail", "Wires don't match."],
+    ["dual_cut", "success", "Wire cut successfully!"],
+    ["dual_cut", "fail", "Wrong guess — detonator advances!"],
+    ["dual_cut", "explosion", "BOOM!"],
+    ["solo_cut", "success", "Wire cut successfully!"],
+    ["reveal_reds", "success", "Wire cut successfully!"],
+  ] as const)("shows the %s banner for %s", (actionType, result, message) => {
     const props = setup({
       lastTurnResult: {
         type: "turn_result" as const,
-        turn,
+        turn: makeTurn({ playerId: "p1", actionType, result }),
         game: makeGame({ status: "active" }),
         updatedWires: [],
       },
     });
     render(<GameBoard {...props} />);
-    expect(screen.getByText("Wire cut successfully!")).toBeInTheDocument();
+    expect(screen.getByText(message)).toBeInTheDocument();
   });
 
-  it("shows fail turn result", () => {
-    const turn = makeTurn({ result: "fail" });
+  it("keeps a redacted Double Detector result private", () => {
     const props = setup({
       lastTurnResult: {
         type: "turn_result" as const,
-        turn,
+        turn: makeTurn({ playerId: "p2", actionType: "double_detector", result: null }),
         game: makeGame({ status: "active" }),
         updatedWires: [],
       },
     });
     render(<GameBoard {...props} />);
-    expect(
-      screen.getByText("Wrong guess — detonator advances!")
-    ).toBeInTheDocument();
-  });
-
-  it("shows explosion turn result", () => {
-    const turn = makeTurn({ result: "explosion" });
-    const props = setup({
-      lastTurnResult: {
-        type: "turn_result" as const,
-        turn,
-        game: makeGame({ status: "active" }),
-        updatedWires: [],
-      },
-    });
-    render(<GameBoard {...props} />);
-    expect(screen.getByText("BOOM!")).toBeInTheDocument();
+    expect(screen.queryByText("Wires match!")).not.toBeInTheDocument();
+    expect(screen.queryByText("Wires don't match.")).not.toBeInTheDocument();
   });
 
   it("shows action panel when it is local player's turn", () => {

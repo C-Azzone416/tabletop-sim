@@ -55,6 +55,7 @@ export function GameBoard({
 }: GameBoardProps) {
   const isMyTurn = game.currentTurnPlayerId === localPlayerId;
   const localPlayer = players.find((p) => p.id === localPlayerId);
+  const isDoubleDetector = lastTurnResult?.turn.actionType === "double_detector";
 
   const [actionMode, setActionMode] = useState<ActionMode>("idle");
 
@@ -184,9 +185,10 @@ export function GameBoard({
                 : "bg-danger/10 text-danger"
           }`}
         >
-          {lastTurnResult.turn.result === "success" && "Wire cut successfully!"}
+          {lastTurnResult.turn.result === "success" &&
+            (isDoubleDetector ? "Wires match!" : "Wire cut successfully!")}
           {lastTurnResult.turn.result === "fail" &&
-            "Wrong guess — detonator advances!"}
+            (isDoubleDetector ? "Wires don't match." : "Wrong guess — detonator advances!")}
           {lastTurnResult.turn.result === "explosion" && "BOOM!"}
         </div>
       )}
