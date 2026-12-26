@@ -17,7 +17,7 @@ co-operative wire-cutting game and Flip, a press-your-luck card game.
 
 ## Quick start
 
-Needs Node.js 20+ and a local PostgreSQL.
+Needs Node.js 20.19+ and a local PostgreSQL.
 
 ```bash
 npm install

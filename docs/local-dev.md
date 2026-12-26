@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Node.js 20+
+- Node.js 20.19+
 - PostgreSQL, 16 or newer (CI uses 16), for example `brew install postgresql@18`
 
 ## First-time setup
@@ -102,6 +102,8 @@ npm run build -w packages/client   # NEXT_PUBLIC_* flags are baked in here, not 
 npm test -w packages/client -- --run  # unit tests, not E2E — see below for Playwright
 
 cd packages/client
+npx playwright install chromium   # first time only
+AUTH_TRUST_HOST=true \
 DATABASE_URL=postgresql://localhost/tabletop \
 ENABLE_DEV_SEED=true \
 CI=1 \
@@ -112,7 +114,13 @@ npx playwright test
 
 To run concurrently, give each session its own ports — both the client's and server's actual listening port are derived from these two URLs, not hardcoded, so this is enough on its own:
 
+Set `CORS_ORIGINS` to the client's origin whenever you change the client port (it defaults to `http://localhost:3000` only). Without it the game lobbies come up empty with no on-page error. The client also has the server URL compiled in, so rebuild it first, then run the suite:
+
 ```bash
+# from packages/client
+NEXT_PUBLIC_SERVER_URL=http://localhost:3012 NEXT_PUBLIC_ENABLE_DEV_TOOLS=true npm run build
+
+AUTH_TRUST_HOST=true \
 E2E_BASE_URL=http://localhost:3011 \
 E2E_API_URL=http://localhost:3012 \
 CORS_ORIGINS=http://localhost:3011 \
@@ -123,15 +131,9 @@ CI=1 \
 npx playwright test
 ```
 
-Set `CORS_ORIGINS` to the client's origin whenever you change the client port (it defaults to `http://localhost:3000` only). Without it the game lobbies come up empty with no on-page error. The client also has the server URL compiled in, so rebuild it with the matching `NEXT_PUBLIC_SERVER_URL` first:
-
-```bash
-NEXT_PUBLIC_SERVER_URL=http://localhost:3012 NEXT_PUBLIC_ENABLE_DEV_TOOLS=true npm run build -w packages/client
-```
-
 Build with `NEXT_PUBLIC_ENABLE_DEV_TOOLS=true`: the specs reach `/game/[joinCode]` through the dev-tools carve-out, and many fail without it. In a git worktree, run `npm ci` inside the worktree first, or `@tabletop/*` imports resolve to the other checkout's copies.
 
-`CI=1` isn't required (CI already sets it) but is worth setting locally too — it also tightens `retries`/`forbidOnly`, closer to what actually runs in the pipeline. If you need `AUTH_SECRET`/`AUTH_TRUST_HOST` for a build that exercises real sign-in, set those alongside `NEXT_PUBLIC_SERVER_URL` in `packages/client/.env.local` **before** the `npm run build -w packages/client` step above — `NEXT_PUBLIC_*` values are compiled in, so a stale build with the wrong baked-in server URL silently talks to the wrong server no matter what env vars you set afterward.
+`CI=1` isn't required (CI already sets it) but is worth setting locally too — it also tightens `retries`/`forbidOnly`, closer to what actually runs in the pipeline. `AUTH_TRUST_HOST=true` is needed because `next start` runs in production mode and otherwise rejects sign-in on localhost. `AUTH_SECRET` comes from `packages/client/.env.local`. `NEXT_PUBLIC_*` values are compiled in, so a stale build with the wrong server URL silently talks to the wrong server no matter what env vars you set afterward.
 
 ## Adding a new migration
 

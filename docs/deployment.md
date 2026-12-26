@@ -10,7 +10,8 @@ using `vercel.json` (builds `shared`, then `client`).
 
 - Push to `main`: production.
 - Push to `develop`, and non-draft pull requests: preview. A PR preview is built
-  from the branch head, not from the merge with its base.
+  from the branch head, not from the merge with its base. Marking a draft ready
+  does not trigger a preview; the next push does.
 - Changes that only touch Markdown or `docs/` are not deployed.
 
 ## Server (Render)
