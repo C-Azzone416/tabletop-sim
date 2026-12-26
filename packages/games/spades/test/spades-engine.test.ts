@@ -12,6 +12,7 @@ import {
   chooseBotBid,
   chooseBotBlindNil,
   chooseBotCard,
+  currentTrickWinner,
   determineWinner,
   generateThemedNames,
   getLegalCardsForCurrentSeat,
@@ -29,6 +30,7 @@ import {
   validatePlay,
   type SpadesBid,
   type SpadesSeat,
+  type TrickState,
 } from '@tabletop/game-spades';
 
 let sequence = 0;
@@ -111,6 +113,23 @@ describe('legal card play', () => {
 });
 
 describe('trick resolution', () => {
+  const trumpTrick: TrickState = {
+    leader: 'east',
+    plays: [
+      { seat: 'east', card: card('clubs', 'ace') },
+      { seat: 'south', card: card('spades', '3') },
+      { seat: 'west', card: card('spades', 'king') },
+      { seat: 'north', card: card('clubs', 'king') },
+    ],
+  };
+
+  it('tracks the winner from an empty trick through each play', () => {
+    const winners = [0, 1, 2, 3, 4].map((count) =>
+      currentTrickWinner({ ...trumpTrick, plays: trumpTrick.plays.slice(0, count) }),
+    );
+    expect(winners).toEqual([null, 'east', 'south', 'west', 'west']);
+  });
+
   it('awards the trick to the highest card of the led suit without trump', () => {
     const result = resolveTrick({
       leader: 'north',
@@ -124,17 +143,25 @@ describe('trick resolution', () => {
     expect(result.winner).toBe('east');
   });
 
-  it('awards the trick to the highest spade', () => {
-    const result = resolveTrick({
-      leader: 'east',
-      plays: [
-        { seat: 'east', card: card('clubs', 'ace') },
-        { seat: 'south', card: card('spades', '3') },
-        { seat: 'west', card: card('spades', 'king') },
-        { seat: 'north', card: card('clubs', 'king') },
-      ],
+  it('awards the trick to the highest spade and preserves the led suit and plays', () => {
+    expect(resolveTrick(trumpTrick)).toEqual({
+      winner: 'west',
+      leadSuit: 'clubs',
+      plays: trumpTrick.plays,
     });
-    expect(result.winner).toBe('west');
+  });
+
+  it('lets the last player win by overtrumping', () => {
+    const trick: TrickState = {
+      leader: trumpTrick.leader,
+      plays: [...trumpTrick.plays.slice(0, 3), { seat: 'north', card: card('spades', 'ace') }],
+    };
+    expect(currentTrickWinner(trick)).toBe('north');
+    expect(resolveTrick(trick).winner).toBe('north');
+  });
+
+  it('rejects a trick opened by someone other than its leader', () => {
+    expect(() => resolveTrick({ ...trumpTrick, leader: 'north' })).toThrow(/trick leader/);
   });
 
   it('rejects incomplete or out-of-order tricks', () => {

@@ -114,21 +114,18 @@ export function resolveTrick(trick: TrickState): CompletedTrick {
     }
   }
 
-  const leadSuit = trick.plays[0]!.card.suit;
-  const winningPlay = trick.plays.slice(1).reduce(
-    (winner, play) => (beats(play.card, winner.card, leadSuit) ? play : winner),
-    trick.plays[0]!,
-  );
-
-  return { winner: winningPlay.seat, leadSuit, plays: trick.plays };
+  return {
+    winner: currentTrickWinner(trick)!,
+    leadSuit: trick.plays[0]!.card.suit,
+    plays: trick.plays,
+  };
 }
 
 export function currentTrickWinner(trick: TrickState): SpadesSeat | null {
   if (trick.plays.length === 0) return null;
   const leadSuit = trick.plays[0]!.card.suit;
-  return trick.plays.slice(1).reduce(
+  return trick.plays.reduce(
     (winner, play) => (beats(play.card, winner.card, leadSuit) ? play : winner),
-    trick.plays[0]!,
   ).seat;
 }
 
