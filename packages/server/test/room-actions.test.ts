@@ -6,7 +6,10 @@ import * as players from "../src/db/players.js";
 import * as flip from "../src/db/flip-games.js";
 import * as wires from "../src/db/wires.js";
 import * as turns from "../src/db/turns.js";
-import { registerConnection, removeConnection, hasPendingLeave, cancelPendingLeave, getGameSockets } from "../src/ws/connection-manager.js";
+import {
+  registerConnection, removeConnection, hasPendingLeave, cancelPendingLeave, getGameSockets,
+  setAuthenticatedUser, getAuthenticatedUser, getConnectionInfo,
+} from "../src/ws/connection-manager.js";
 import { handleMessage, handleDisconnect, DISCONNECT_GRACE_MS, FLIP_TURN_TIMEOUT_MS } from "../src/ws/message-handler.js";
 import { broadcastGameState } from "../src/ws/state-broadcaster.js";
 import { inRoomOrder } from "../src/ws/room-queue.js";
@@ -361,6 +364,43 @@ describe("overlapping room operations", () => {
     expect(sockets[0].terminate).toHaveBeenCalledTimes(1);
     expect(flip.recordFlipRoundScores).toHaveBeenCalledTimes(1);
     expect(delivered(1)).toHaveLength(1);
+  });
+
+  it.each(["flip_hit", "leave_game"])("revokes a closing socket before its queued %s", async (type) => {
+    vi.mocked(players.getPlayerById).mockResolvedValue(seats[0]);
+    const old = { readyState: 1, send: vi.fn(), close: vi.fn() };
+    const socket = old as unknown as WebSocket;
+    removeConnection(sockets[0]);
+    registerConnection(socket, "a", room.id);
+    setAuthenticatedUser(socket, { profileId: "p", name: "A" });
+    const replacement = inRoomOrder(room.id, async () => registerConnection(sockets[0], "a", room.id));
+    const queued = handleMessage(socket, JSON.stringify({ type }));
+    old.readyState = 2; // close event hasn't fired when registration runs
+    await Promise.all([replacement, queued]);
+    expect(flip.saveFlipGameState).not.toHaveBeenCalled();
+    expect(players.deletePlayer).not.toHaveBeenCalled();
+    expect(getAuthenticatedUser(socket)).toBeUndefined();
+    expect(getConnectionInfo(socket)).toBeUndefined();
+    expect(old.close).not.toHaveBeenCalled();
+    handleDisconnect(socket);
+    expect(getGameSockets(room.id).get("a")).toBe(sockets[0]);
+    expect(hasPendingLeave("a")).toBe(false);
+  });
+
+  it("does not apply the old socket's queued leave to its replacement's grace period", async () => {
+    const replacement = { readyState: 1, send: vi.fn() } as unknown as WebSocket;
+    vi.mocked(players.getPlayerById).mockResolvedValue(seats[1]);
+    const stale = { readyState: 2, send: vi.fn() } as unknown as WebSocket;
+    removeConnection(sockets[1]);
+    registerConnection(stale, "b", room.id);
+    const swap = inRoomOrder(room.id, async () => {
+      registerConnection(replacement, "b", room.id);
+      handleDisconnect(replacement);
+    });
+    const queued = handleMessage(stale, JSON.stringify({ type: "leave_game" }));
+    await Promise.all([swap, queued]);
+    expect(hasPendingLeave("b")).toBe(true);
+    expect(players.deletePlayer).not.toHaveBeenCalled();
   });
 
   it("ignores a late close after another socket took the seat", () => {

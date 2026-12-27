@@ -130,7 +130,7 @@ const DB_TIMEOUT_MS = 10_000;
 
 // A Promise race cannot cancel a write. Only use it for lookups. Room
 // mutations await the database's own timeout and rollback before yielding.
-async function withTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
+export async function withTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
@@ -198,8 +198,8 @@ async function dispatch(
 ): Promise<void> {
   if (priorInfo && connManager.getConnectionInfo(socket) !== priorInfo) {
     // Navigating away can close the socket while its explicit leave waits.
-    // Honor that leave only during this player's unreclaimed grace period.
-    if (msg.type !== 'leave_game' || !connManager.hasPendingLeave(priorInfo.playerId)
+    // Honor that leave only during this socket's own unreclaimed grace period.
+    if (msg.type !== 'leave_game' || !connManager.hasPendingLeave(priorInfo.playerId, socket)
       || connManager.getPlayerSocket(priorInfo.gameId, priorInfo.playerId)) return;
   }
   let actionResult: ActionResult = 'success';
@@ -754,6 +754,7 @@ export const FLIP_DEV_TURN_TIMEOUT_MS = Number(process.env.FLIP_DEV_TURN_TIMEOUT
  */
 export function handleDisconnect(socket: WebSocket, closeCode?: number, log?: ActionLogger): void {
   const info = connManager.getConnectionInfo(socket);
+  const owner = { socket, profileId: connManager.getAuthenticatedUser(socket)?.profileId };
   connManager.removeConnection(socket);
   if (!info || connManager.getPlayerSocket(info.gameId, info.playerId)) return;
 
@@ -789,10 +790,10 @@ export function handleDisconnect(socket: WebSocket, closeCode?: number, log?: Ac
   const expire = roomExpiry(info.gameId, async () => {
     if (!reclaimed()) await performLeave(info.gameId, info.playerId);
   }, (delayMs, retry) => {
-    if (!reclaimed()) connManager.schedulePendingLeave(info.playerId, delayMs, retry);
+    if (!reclaimed()) connManager.schedulePendingLeave(info.playerId, delayMs, retry, owner);
     log?.info({ gameId: info.gameId, playerId: info.playerId }, '[ws] leave-on-disconnect failed');
   });
-  connManager.schedulePendingLeave(info.playerId, DISCONNECT_GRACE_MS, expire);
+  connManager.schedulePendingLeave(info.playerId, DISCONNECT_GRACE_MS, expire, owner);
 
   // #448 — purely informational: they have not left (that only becomes
   // true if the grace window above actually elapses), so remaining clients

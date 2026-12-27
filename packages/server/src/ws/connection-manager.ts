@@ -19,33 +19,64 @@ const authenticatedUsers = new Map<WebSocket, AuthenticatedUser>();
 // playerId, not socket — a reconnect arrives on a brand new socket, so the
 // thing that has to survive the swap is the player's identity, not any
 // particular connection object.
-const pendingLeaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const pendingLeaveTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; socket?: WebSocket }>();
+
+// Only a verified profile can hold its own grace expiry during seat lookup.
+// A newer attempt supersedes the old one, even before either knows its room.
+const reconnects = new Map<string, { done: Promise<void>; finish: () => void }>();
+
+export function beginReconnect(profileId: string) {
+  reconnects.get(profileId)?.finish();
+  let resolve!: () => void;
+  const done = new Promise<void>((complete) => { resolve = complete; });
+  const current = () => reconnects.get(profileId)?.done === done;
+  const finish = () => {
+    if (current()) reconnects.delete(profileId);
+    resolve();
+  };
+  reconnects.set(profileId, { done, finish });
+  return { current, finish };
+}
 
 /**
  * Arms a deferred leave for `playerId`, replacing any timer already
  * pending for them. `onFire` runs once, after `delayMs`, unless
  * {@link cancelPendingLeave} is called first.
  */
-export function schedulePendingLeave(playerId: string, delayMs: number, onFire: () => void | Promise<void>): void {
+export function schedulePendingLeave(
+  playerId: string,
+  delayMs: number,
+  onFire: () => void | Promise<void>,
+  owner?: { socket: WebSocket; profileId?: string },
+): void {
   cancelPendingLeave(playerId);
-  const timer = setTimeout(() => {
+  const fire = () => {
+    if (pendingLeaveTimers.get(playerId)?.timer !== timer) return;
+    const reconnect = owner?.profileId && reconnects.get(owner.profileId);
+    if (reconnect) {
+      // Keep this timer cancellable until the fresh room and seat checks finish.
+      void reconnect.done.then(fire);
+      return;
+    }
     pendingLeaveTimers.delete(playerId);
-    onFire();
-  }, delayMs);
-  pendingLeaveTimers.set(playerId, timer);
+    void onFire();
+  };
+  const timer = setTimeout(fire, delayMs);
+  pendingLeaveTimers.set(playerId, { timer, socket: owner?.socket });
 }
 
 /** Cancels a pending leave for `playerId`, if one is armed. Returns whether one was. */
 export function cancelPendingLeave(playerId: string): boolean {
-  const timer = pendingLeaveTimers.get(playerId);
-  if (!timer) return false;
-  clearTimeout(timer);
+  const pending = pendingLeaveTimers.get(playerId);
+  if (!pending) return false;
+  clearTimeout(pending.timer);
   pendingLeaveTimers.delete(playerId);
   return true;
 }
 
-export function hasPendingLeave(playerId: string): boolean {
-  return pendingLeaveTimers.has(playerId);
+export function hasPendingLeave(playerId: string, socket?: WebSocket): boolean {
+  const pending = pendingLeaveTimers.get(playerId);
+  return !!pending && (!socket || pending.socket === socket);
 }
 
 // #329 — the lobby's in-progress config value, keyed by gameId. Ephemeral
@@ -99,7 +130,7 @@ export function registerConnection(socket: WebSocket, playerId: string, gameId: 
   // Closing it here (rather than just overwriting the map entry) makes that
   // whole class of misrouting impossible regardless of what leaked it.
   const stale = gameMap.get(playerId);
-  if (stale && stale !== socket && stale.readyState <= 1 /* CONNECTING or OPEN */) {
+  if (stale && stale !== socket) {
     // Deregister BEFORE closing: the close we trigger below still fires the
     // server's own 'close' handler asynchronously (handleDisconnect), which
     // would otherwise arm a fresh #446 grace-window leave for this exact
@@ -109,7 +140,7 @@ export function registerConnection(socket: WebSocket, playerId: string, gameId: 
     discardFrames(stale);
     connections.delete(stale);
     authenticatedUsers.delete(stale);
-    stale.close(1000, 'Superseded by a newer connection for this player');
+    if (stale.readyState <= 1) stale.close(1000, 'Superseded by a newer connection for this player');
   }
 
   gameMap.set(playerId, socket);

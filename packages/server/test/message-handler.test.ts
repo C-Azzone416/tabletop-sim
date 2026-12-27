@@ -1187,6 +1187,7 @@ describe("message-handler", () => {
         "p1",
         DISCONNECT_GRACE_MS,
         expect.any(Function),
+        expect.objectContaining({ socket: ws }),
       );
       // Not performed yet — that's the whole point of the window.
       expect(mockEngine.leaveGame).not.toHaveBeenCalled();
@@ -1260,6 +1261,7 @@ describe("message-handler", () => {
           "p1",
           DISCONNECT_GRACE_MS,
           expect.any(Function),
+          expect.objectContaining({ socket: ws }),
         );
       });
 
@@ -1275,6 +1277,7 @@ describe("message-handler", () => {
           "p1",
           DISCONNECT_GRACE_MS,
           expect.any(Function),
+          expect.objectContaining({ socket: ws }),
         );
       });
 
@@ -1290,6 +1293,7 @@ describe("message-handler", () => {
           "p1",
           DISCONNECT_GRACE_MS,
           expect.any(Function),
+          expect.objectContaining({ socket: ws }),
         );
       });
     });
