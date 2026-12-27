@@ -95,10 +95,8 @@ export function GameClient({
   };
 
   // #434 — Flip's own exit from the active game, same "leave_game then
-  // navigate immediately" actor-side behavior as the lobby's leave, gated
-  // behind a confirm (heavier for the captain — #431's room-closes rule is
-  // universal — lighter for everyone else, since a non-host leaving Flip
-  // costs nobody else anything: see FlipLeaveConfirm's own doc comment).
+  // navigate immediately" behavior as the lobby. Confirm the current
+  // consequence before sending the leave command.
   const [flipLeaveConfirmOpen, setFlipLeaveConfirmOpen] = useState(false);
   const confirmFlipLeave = () => {
     setFlipLeaveConfirmOpen(false);
@@ -388,6 +386,7 @@ export function GameClient({
         {flipLeaveConfirmOpen && (
           <FlipLeaveConfirm
             isCaptain={isCaptain}
+            seatedCount={state.players.length}
             onConfirm={confirmFlipLeave}
             onCancel={() => setFlipLeaveConfirmOpen(false)}
           />

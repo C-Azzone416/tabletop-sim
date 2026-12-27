@@ -436,16 +436,28 @@ describe("GameClient — Flip rendering (#383)", () => {
     });
   });
 
-  // #434 — Flip's own exit from the active game, lighter than Wire's
-  // LeaveGameWarning (#432) for a non-host, but still heavier for the
-  // captain since #431's room-closes rule is unconditional.
   describe("active-game leave confirm (#434)", () => {
+    function guestRoom() {
+      const players = ["Alice", "Bob", "Cam", "Dee"].map((name, i) =>
+        makePlayer({ id: "p" + (i + 1), name, seatOrder: i }),
+      );
+      const seat = flipView().players[0]!;
+      return {
+        ...flipGameStateMessage({
+          gameOverrides: { captainId: "p1", maxPlayers: 5 },
+          localPlayerId: "p2",
+          flip: { players: players.map(({ id, name }) => ({ ...seat, id, name })) },
+        }),
+        players,
+      };
+    }
+
     it("renders a Leave affordance in the active game", () => {
       render(<GameClient joinCode="ABC123" profileId="p2" playerName="Bob" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
       act(() => {
-        ws.simulateMessage(flipGameStateMessage({ gameOverrides: { captainId: "p1" }, localPlayerId: "p2" }));
+        ws.simulateMessage(guestRoom());
       });
 
       expect(screen.getByRole("button", { name: "Leave" })).toBeInTheDocument();
@@ -456,7 +468,7 @@ describe("GameClient — Flip rendering (#383)", () => {
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
       act(() => {
-        ws.simulateMessage(flipGameStateMessage({ gameOverrides: { captainId: "p1" }, localPlayerId: "p2" }));
+        ws.simulateMessage(guestRoom());
       });
 
       fireEvent.click(screen.getByRole("button", { name: "Leave" }));
@@ -465,16 +477,20 @@ describe("GameClient — Flip rendering (#383)", () => {
       expect(ws.send).not.toHaveBeenCalled();
     });
 
-    it("shows the light copy for a non-captain", () => {
+    it("updates an open confirmation when another player leaves the room", () => {
       render(<GameClient joinCode="ABC123" profileId="p2" playerName="Bob" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
-      act(() => {
-        ws.simulateMessage(flipGameStateMessage({ gameOverrides: { captainId: "p1" }, localPlayerId: "p2" }));
-      });
-
+      act(() => ws.simulateMessage(guestRoom()));
       fireEvent.click(screen.getByRole("button", { name: "Leave" }));
-      expect(screen.getByText(/play continues for everyone else/i)).toBeInTheDocument();
+      const dialog = within(screen.getByRole("alertdialog"));
+      expect(dialog.getByText(/play continues for everyone else/i)).toBeInTheDocument();
+
+      // The room still has capacity for five and Flip retains the departed seat.
+      act(() => ws.simulateMessage({ type: "player_left", playerId: "p4", playerName: "Dee", gameEnded: false }));
+      expect(dialog.getByText(/close the room for everyone/i)).toBeInTheDocument();
+      expect(dialog.queryByText(/play continues/i)).not.toBeInTheDocument();
+      expect(ws.send).not.toHaveBeenCalled();
     });
 
     it("shows the heavier room-closes copy for the captain", () => {
@@ -495,7 +511,7 @@ describe("GameClient — Flip rendering (#383)", () => {
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
       act(() => {
-        ws.simulateMessage(flipGameStateMessage({ gameOverrides: { captainId: "p1" }, localPlayerId: "p2" }));
+        ws.simulateMessage(guestRoom());
       });
       // mockPush isn't reset between tests in this file — assert the call
       // count is unchanged, not "never called".
@@ -514,7 +530,7 @@ describe("GameClient — Flip rendering (#383)", () => {
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
       act(() => {
-        ws.simulateMessage(flipGameStateMessage({ gameOverrides: { captainId: "p1" }, localPlayerId: "p2" }));
+        ws.simulateMessage(guestRoom());
       });
 
       // The trigger and the confirm's own button share the label "Leave" —

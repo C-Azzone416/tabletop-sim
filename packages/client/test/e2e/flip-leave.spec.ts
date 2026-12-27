@@ -1,18 +1,10 @@
 import { test, expect } from "@playwright/test";
 import { seedFlipGame, flipGameUrl } from "./flip-helpers";
 
-// #434 — Flip's non-host mid-game leave: the client half. Deliberately
-// LIGHTER than Wire's #432 — play continues, nobody is moved, and the only
-// visible sign for the remaining players is the departed seat's live
-// "Left" badge, not a blocking interstitial (contrast with
-// wire-leave.spec.ts's MissionEndedNotice case).
-//
-// Two independent browser contexts, same pattern wire-leave.spec.ts and
-// multiplayer-sync.spec.ts established: a second `page` in the same
-// context would share the first player's session, not prove a genuinely
-// separate connection.
+// Keep the host and guest in separate browser contexts to exercise both
+// sides of a departure with independent sessions.
 
-test("a non-host leaving mid-game gets a plain confirm, play continues, and the departed seat shows Left live for everyone else", async ({
+test("a non-host leaving a four-player game gets a plain confirm, play continues, and the departed seat shows Left live for everyone else", async ({
   page,
   browser,
 }) => {
@@ -64,5 +56,36 @@ test("a non-host leaving mid-game gets a plain confirm, play continues, and the 
     await expect(page.getByTestId("play-surface")).toBeVisible();
   } finally {
     await aliceContext.close();
+  }
+});
+
+test("a guest sees the closure warning before leaving a three-player game", async ({ page, browser }) => {
+  const seed = await seedFlipGame(3, "flip7-ready");
+  const host = seed.players[0]!;
+  const guest = seed.players[1]!;
+  await page.goto(flipGameUrl(seed, host.name, host.profileId));
+  await expect(page.getByTestId("play-surface")).toBeVisible({ timeout: 10_000 });
+
+  const context = await browser.newContext();
+  try {
+    const guestPage = await context.newPage();
+    await guestPage.goto(flipGameUrl(seed, guest.name, guest.profileId));
+    const leave = guestPage.getByRole("button", { name: "Leave", exact: true });
+    const dialog = guestPage.getByRole("alertdialog");
+    await leave.click();
+    await expect(dialog).toContainText("Flip needs at least 3 players.");
+    await expect(dialog).toContainText("close the room for everyone");
+    await expect(dialog).not.toContainText("Play continues");
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByTestId("play-surface")).toBeVisible();
+
+    await leave.click();
+    await dialog.getByRole("button", { name: "Close the Room" }).click();
+    await expect(guestPage).not.toHaveURL(/\/game\//, { timeout: 10_000 });
+    await expect(page.getByRole("heading", { name: "Room Closed" })).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText(/not enough players remain/i)).toBeVisible();
+  } finally {
+    await context.close();
   }
 });

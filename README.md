@@ -4,7 +4,8 @@ A browser-based multiplayer tabletop game platform. The playable games are a
 co-operative wire-cutting game and Flip, a press-your-luck card game.
 Both support three to five players. The host can resize the room in the lobby.
 If a player leaves Flip and ends a round, the remaining players keep their
-round scores and breakdowns as long as the room stays open.
+round scores and breakdowns as long as the room stays open. Flip warns you
+if leaving would close the room for everyone.
 
 ## Layout
 
