@@ -10,6 +10,9 @@ const isLocal = databaseUrl.includes('localhost') || databaseUrl.includes('127.0
 const options = { connectionString: databaseUrl, connectionTimeoutMillis: 10_000 };
 if (!isLocal && !globalThis.WebSocket) neonConfig.webSocketConstructor = WebSocket;
 const pool = isLocal ? new Pool(options) : new NeonPool(options);
+// Both drivers remove failed idle connections and emit an error on the pool.
+// Driver errors can contain connection details.
+pool.on('error', () => console.error('[db] idle connection lost'));
 const http = isLocal ? null : neon(databaseUrl);
 
 // Keep the existing tagged queries on one leased connection for the entire

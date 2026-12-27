@@ -8,9 +8,9 @@ import * as playersDb from '../db/players.js';
 import * as gamesDb from '../db/games.js';
 import { groupRoundsByPlayer, toFlipTableView } from './flip-view.js';
 import { getGameSockets, getLobbyConfig, sendToPlayer } from './connection-manager.js';
-import { inRoomOrder } from './room-queue.js';
+import { inRoomOrder, roomExpiry } from './room-queue.js';
 import { flipDecisionId, flipTimeoutAction, executeFlipAction } from './flip-actions.js';
-import { scheduleFlipTurnTimeout, cancelFlipTurnTimeout, turnDeadlineFor, clearTurnDeadline } from './flip-turn-timer.js';
+import { scheduleFlipTurnTimeout, cancelFlipTurnTimeout, turnDeadlineFor, clearTurnDeadline, isTimedDecision } from './flip-turn-timer.js';
 import { FLIP_TURN_TIMEOUT_MS, FLIP_DEV_TURN_TIMEOUT_MS } from './message-handler.js';
 
 // Capture the decision that expires. A delayed callback must never derive
@@ -20,16 +20,26 @@ function armFlipTimeout(gameId: string, state: FlipGameState, delayMs: number): 
   const actor = state.turnPlayerId;
   if (!action || !actor) return;
   const decisionId = flipDecisionId(state);
-  scheduleFlipTurnTimeout(gameId, delayMs, () =>
-    inRoomOrder(gameId, async () => {
-      const applied = await executeFlipAction(gameId, actor, { ...action, decisionId });
-      if (!applied) return;
-      const game = await gamesDb.getGameById(gameId);
-      if (game) await publishGameState(gameId, game);
-    }).catch(() => {
-      console.error('[flip] failed to process expired decision', { gameId });
-    }),
-  );
+  let resolved = false;
+  const fire = roomExpiry(gameId, async () => {
+    if (!isTimedDecision(gameId, decisionId)) return;
+    const game = await gamesDb.getGameById(gameId);
+    if (!game) {
+      clearTurnDeadline(gameId);
+      return;
+    }
+    if (!resolved) {
+      // The transaction checks the persisted decision too. If it changed,
+      // just republish. A failed read after commit must never replay the move.
+      await executeFlipAction(gameId, actor, { ...action, decisionId });
+      resolved = true;
+    }
+    await publishGameState(gameId, game);
+  }, (retryMs, retry) => {
+    console.error('[flip] failed to process expired decision', { gameId });
+    if (isTimedDecision(gameId, decisionId)) scheduleFlipTurnTimeout(gameId, retryMs, retry);
+  });
+  scheduleFlipTurnTimeout(gameId, delayMs, fire);
 }
 
 /**
@@ -49,6 +59,8 @@ async function broadcastFlipGameState(
   const players = await playersDb.getPlayersByGameId(gameId);
   const stored = await flipGamesDb.getFlipGameState(gameId);
   const state = stored as FlipGameState | null;
+  // Complete the reads before replacing the current deadline or timer.
+  const scores = state ? await flipGamesDb.getFlipRoundScores(gameId) : [];
 
   // #394 (Contract C4) recomputed on every broadcast — but #394 REVIEW
   // (weasel/QA) is the reason for the shape below. Re-arming the setTimeout
@@ -113,7 +125,7 @@ async function broadcastFlipGameState(
   // when there is no table, since there can be no history either.
   const flip = state
     ? {
-        ...toFlipTableView(state, groupRoundsByPlayer(await flipGamesDb.getFlipRoundScores(gameId)), turnDeadline),
+        ...toFlipTableView(state, groupRoundsByPlayer(scores), turnDeadline),
         decisionId: flipDecisionId(state),
       }
     : null;

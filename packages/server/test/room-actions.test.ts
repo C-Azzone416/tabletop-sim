@@ -7,10 +7,10 @@ import * as flip from "../src/db/flip-games.js";
 import * as wires from "../src/db/wires.js";
 import * as turns from "../src/db/turns.js";
 import { registerConnection, removeConnection, hasPendingLeave, cancelPendingLeave } from "../src/ws/connection-manager.js";
-import { handleMessage, handleDisconnect, FLIP_TURN_TIMEOUT_MS } from "../src/ws/message-handler.js";
+import { handleMessage, handleDisconnect, DISCONNECT_GRACE_MS, FLIP_TURN_TIMEOUT_MS } from "../src/ws/message-handler.js";
 import { broadcastGameState } from "../src/ws/state-broadcaster.js";
 import { inRoomOrder } from "../src/ws/room-queue.js";
-import { cancelFlipTurnTimeout, clearTurnDeadline } from "../src/ws/flip-turn-timer.js";
+import { cancelFlipTurnTimeout, clearTurnDeadline, hasFlipTurnTimeout } from "../src/ws/flip-turn-timer.js";
 import { makeGame, makePlayer, makeTurn, makeWire } from "./fixtures.js";
 
 vi.mock("../src/db/client.js", () => ({ gameAction: (fn: unknown) => fn }));
@@ -164,6 +164,62 @@ describe("overlapping room operations", () => {
     await vi.advanceTimersByTimeAsync(FLIP_TURN_TIMEOUT_MS);
     expect(state.players.map((p) => p.totalScore)).toEqual([14, 5, 6]);
     expect(flip.recordFlipRoundScores).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks the persisted decision even when a new turn has not been broadcast here", async () => {
+    await broadcastGameState(room.id, room);
+    const updated = { ...state, decisionId: "changed-on-another-connection" };
+    state = updated;
+    await vi.advanceTimersByTimeAsync(FLIP_TURN_TIMEOUT_MS);
+    expect(flip.saveFlipGameState).not.toHaveBeenCalled();
+    expect(flip.recordFlipRoundScores).not.toHaveBeenCalled();
+    expect(hasFlipTurnTimeout(room.id)).toBe(true);
+  });
+
+  it("retries a rolled-back automatic score without another click or a new turn window", async () => {
+    const initial = state;
+    vi.mocked(flip.recordFlipRoundScores).mockImplementationOnce(async () => {
+      state = initial; // model the transaction rollback
+      throw new Error("score unavailable");
+    });
+    await broadcastGameState(room.id, room);
+    await vi.advanceTimersByTimeAsync(FLIP_TURN_TIMEOUT_MS);
+    expect(state.phase).toBe("round-in-progress");
+    expect(hasFlipTurnTimeout(room.id)).toBe(true);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(flip.recordFlipRoundScores).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state.players.map((p) => p.totalScore)).toEqual([4, 5, 6]);
+    expect(flip.recordFlipRoundScores).toHaveBeenCalledTimes(2);
+    expect(hasFlipTurnTimeout(room.id)).toBe(false);
+  });
+
+  it("publishes a committed automatic action after a failed read without freezing the next seat", async () => {
+    state = { ...state, players: state.players.map((p) => p.id === "b" ? { ...p, status: "active" } : p) };
+    await broadcastGameState(room.id, room);
+    vi.mocked(flip.saveFlipGameState).mockImplementationOnce(async (_, next) => {
+      state = next as FlipGameState;
+      vi.mocked(flip.getFlipRoundScores).mockRejectedValueOnce(new Error("read failed"));
+    });
+    await vi.advanceTimersByTimeAsync(FLIP_TURN_TIMEOUT_MS + 1_000);
+    expect(state.turnPlayerId).toBe("b");
+    expect(flip.saveFlipGameState).toHaveBeenCalledTimes(1);
+    expect(sockets[1].send).toHaveBeenCalledTimes(2);
+    expect(hasFlipTurnTimeout(room.id)).toBe(true);
+  });
+
+  it.each([false, true])("rechecks the seat after a failed grace departure (reconnected=%s)", async (reconnected) => {
+    vi.mocked(players.getPlayerById).mockResolvedValue(seats[1]);
+    vi.mocked(players.getPlayersByGameId).mockResolvedValue([seats[0], seats[2]]);
+    vi.mocked(players.deletePlayer).mockRejectedValueOnce(new Error("transient failure"));
+    handleDisconnect(sockets[1]);
+    await vi.advanceTimersByTimeAsync(DISCONNECT_GRACE_MS);
+    expect(hasPendingLeave("b")).toBe(true);
+    expect(games.deleteGame).not.toHaveBeenCalled();
+    if (reconnected) registerConnection(sockets[1], "b", room.id);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(games.deleteGame).toHaveBeenCalledTimes(reconnected ? 0 : 1);
+    expect(hasPendingLeave("b")).toBe(false);
   });
 
   it("ignores a late close after another socket took the seat", () => {

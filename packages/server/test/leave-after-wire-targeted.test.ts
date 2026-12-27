@@ -22,7 +22,7 @@ it.runIf(process.env.GITHUB_ACTIONS)("CI provides a database, so the tests below
   expect(databaseUrl).toBeTruthy();
 });
 
-describe.skipIf(!databaseUrl)("turns that point at a deleted wire", () => {
+describe.skipIf(!databaseUrl)("room persistence in disposable Postgres", () => {
   let client: Client;
   let schema: string;
 
@@ -43,17 +43,72 @@ describe.skipIf(!databaseUrl)("turns that point at a deleted wire", () => {
     await client.end();
   });
 
+  // The app pool and the independent client above share only this test's
+  // schema. Load the pool after setting the search path.
+  async function loadEngine() {
+    await migrate(EXPECTED_MIGRATIONS);
+    const url = new URL(databaseUrl!);
+    url.searchParams.set("options", `-c search_path=${schema}`);
+    vi.stubEnv("DATABASE_URL", url.toString());
+    vi.resetModules();
+    return import("../src/engine/game-engine.js");
+  }
+
+  it("locks just the room before mutation, until rollback or commit", async () => {
+    const engine = await loadEngine();
+    const { gameAction, sql } = await import("../src/db/client.js");
+    const { game } = await engine.createGame("Host", "wire-game", 4);
+    const { game: other } = await engine.createGame("Other", "wire-game", 4);
+    const lock = (id: string) => client.query("SELECT max_players FROM games WHERE id = $1 FOR UPDATE NOWAIT", [id]);
+    const resize = gameAction(async (id, fail: boolean) => {
+      await expect(lock(id)).rejects.toMatchObject({ code: "55P03" });
+      expect((await lock(other.id)).rowCount).toBe(1);
+      await sql`UPDATE games SET max_players = ${5} WHERE id = ${id}`;
+      const read = await client.query("SELECT max_players FROM games WHERE id = $1", [id]);
+      expect(read.rows[0].max_players).toBe(4);
+      if (fail) throw new Error("abort resize");
+    });
+
+    await expect(resize(game.id, true)).rejects.toThrow("abort resize");
+    expect((await lock(game.id)).rows[0].max_players).toBe(4);
+    await resize(game.id, false);
+    expect((await lock(game.id)).rows[0].max_players).toBe(5);
+  });
+
+  it("rolls back a failed second Flip score and applies competing retries only once", async () => {
+    const engine = await loadEngine();
+    const { buildFlipGameState, flipCards } = await import("@tabletop/game-flip");
+    const { executeFlipAction, flipDecisionId } = await import("../src/ws/flip-actions.js");
+    const db = await import("../src/db/flip-games.js");
+    const { game, player: a } = await engine.createGame("A", "flip", 3);
+    const { player: b } = await engine.joinGame(game.joinCode, "B");
+    const { player: c } = await engine.joinGame(game.joinCode, "C");
+    for (const p of [a, b, c]) await engine.executePlayerReady(game.id, p.id);
+    await engine.startFlipRoom(game.id, a.id);
+    const before = buildFlipGameState({
+      players: [a, b, c],
+      hands: { [a.id]: flipCards(["4"]), [b.id]: flipCards(["5"]), [c.id]: flipCards(["6"]) },
+      statuses: { [b.id]: "frozen", [c.id]: "frozen" },
+      turnPlayerId: a.id,
+    });
+    // Force a real foreign-key failure on the second history row.
+    const invalid = { ...before, players: before.players.map(p => p.id === b.id ? { ...p, id: randomUUID() } : p) };
+    const freeze = () => executeFlipAction(game.id, a.id, { kind: "freeze", decisionId: flipDecisionId(before) });
+    await db.saveFlipGameState(game.id, invalid);
+    await expect(freeze()).rejects.toMatchObject({ code: "23503" });
+    expect(await db.getFlipGameState(game.id)).toEqual(invalid);
+    expect(await db.getFlipRoundScores(game.id)).toEqual([]);
+
+    await db.saveFlipGameState(game.id, before);
+    expect((await Promise.all([freeze(), freeze()])).filter(Boolean)).toHaveLength(1);
+    const rows = await db.getFlipRoundScores(game.id);
+    expect(rows.map(row => row.score).sort()).toEqual([4, 5, 6]);
+    expect(rows.every(row => row.breakdown?.total === row.score)).toBe(true);
+  });
+
   describe("leaveGame", () => {
-    // An active 3-player Wire Game with the host to act, played through the
-    // real engine. db/client.ts connects to whatever DATABASE_URL held when
-    // it was first imported, so it is imported fresh for this test's schema.
     async function startWireGame() {
-      await migrate(EXPECTED_MIGRATIONS);
-      const url = new URL(databaseUrl!);
-      url.searchParams.set("options", `-c search_path=${schema}`);
-      vi.stubEnv("DATABASE_URL", url.toString());
-      vi.resetModules();
-      const engine = await import("../src/engine/game-engine.js");
+      const engine = await loadEngine();
       const gamesDb = await import("../src/db/games.js");
       const wiresDb = await import("../src/db/wires.js");
 

@@ -9,7 +9,9 @@ if leaving would close the room for everyone.
 
 Both games process moves in order within each room. Flip saves each round's
 scores with the move that ended it. If saving fails, the move can be retried.
-An expired timer or a repeated click can't play the next Flip turn.
+The current Flip client and automatic timer send the decision they saw, so
+a delayed click or timeout can't play a later turn. Older clients without
+a decision ID only get duplicate protection while their move is pending.
 
 ## Layout
 

@@ -71,6 +71,10 @@ interface ArmedTurnDeadline {
 
 const armedTurnDeadlines = new Map<string, ArmedTurnDeadline>();
 
+export function isTimedDecision(gameId: string, signature: string): boolean {
+  return armedTurnDeadlines.get(gameId)?.signature === signature;
+}
+
 /**
  * The deadline to use for this broadcast: the SAME value already armed for
  * `gameId` if `signature` matches (this is a re-broadcast of the turn/

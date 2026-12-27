@@ -4,8 +4,21 @@ import { executeFlipAction } from "../src/ws/flip-actions.js";
 import { gameAction, sql } from "../src/db/client.js";
 
 // Keep the actual SQL accessors and replace only the connection provider.
-const connect = vi.hoisted(() => vi.fn());
-vi.mock("pg", () => ({ Pool: class { connect = connect; } }));
+const { connect, pool } = await vi.hoisted(async () => ({
+  connect: vi.fn(),
+  pool: new (await import("node:events")).EventEmitter(),
+}));
+vi.mock("pg", () => ({ Pool: class { connect = connect; on = pool.on.bind(pool); } }));
+
+it("handles idle pool errors without logging driver details", () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    pool.emit("error", new Error("private connection details"));
+    expect(log).toHaveBeenCalledExactlyOnceWith("[db] idle connection lost");
+  } finally {
+    log.mockRestore();
+  }
+});
 
 it("locks before reading and rolls back the state and first score if the second score fails", async () => {
   const state = buildFlipGameState({

@@ -5,7 +5,7 @@ import * as engine from '../engine/game-engine.js';
 import * as gamesDb from '../db/games.js';
 import * as playersDb from '../db/players.js';
 import * as connManager from './connection-manager.js';
-import { inRoomOrder } from './room-queue.js';
+import { inRoomOrder, roomExpiry } from './room-queue.js';
 import { publishGameState, buildPlayerView } from './state-broadcaster.js';
 import { executeFlipAction, type FlipActionKind } from './flip-actions.js';
 
@@ -804,14 +804,15 @@ export function handleDisconnect(socket: WebSocket, closeCode?: number, log?: Ac
     process.env.NODE_ENV !== 'production';
   if (isDevSeatSwitch) return;
 
-  connManager.schedulePendingLeave(info.playerId, DISCONNECT_GRACE_MS, async () => {
-    await inRoomOrder(info.gameId, async () => {
-      if (connManager.getPlayerSocket(info.gameId, info.playerId) || connManager.hasPendingLeave(info.playerId)) return;
-      await performLeave(info.gameId, info.playerId);
-    }).catch((err) => {
-      log?.info({ gameId: info.gameId, playerId: info.playerId, err }, '[ws] leave-on-disconnect failed');
-    });
+  const reclaimed = () => connManager.getPlayerSocket(info.gameId, info.playerId)
+    || connManager.hasPendingLeave(info.playerId);
+  const expire = roomExpiry(info.gameId, async () => {
+    if (!reclaimed()) await performLeave(info.gameId, info.playerId);
+  }, (delayMs, retry) => {
+    if (!reclaimed()) connManager.schedulePendingLeave(info.playerId, delayMs, retry);
+    log?.info({ gameId: info.gameId, playerId: info.playerId }, '[ws] leave-on-disconnect failed');
   });
+  connManager.schedulePendingLeave(info.playerId, DISCONNECT_GRACE_MS, expire);
 
   // #448 — purely informational: they have not left (that only becomes
   // true if the grace window above actually elapses), so remaining clients
