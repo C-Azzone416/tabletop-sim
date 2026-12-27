@@ -12,6 +12,7 @@ import { makeGame, makePlayer, resetIds } from "./fixtures.js";
 // with nobody clicking anything) is exercised end to end rather than
 // asserted piecewise.
 
+vi.mock("../src/db/client.js", () => ({ gameAction: (fn: unknown) => fn }));
 vi.mock("../src/db/wires.js", () => ({ getWiresByGameId: vi.fn() }));
 vi.mock("../src/db/tokens.js", () => ({
   getInfoTokensByGameId: vi.fn(),

@@ -126,6 +126,10 @@ describe("GameClient — Flip rendering (#383)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Hit" }));
     expect(ws.send).toHaveBeenCalledWith(JSON.stringify({ type: "flip_hit" }));
+
+    act(() => ws.simulateMessage(flipGameStateMessage({ flip: { decisionId: "next" } })));
+    fireEvent.click(screen.getByRole("button", { name: "Hit" }));
+    expect(ws.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "flip_hit", decisionId: "next" }));
   });
 
   it("shows a Start Round button to the dealer during awaiting-round-start, and sends flip_start_round on click", () => {

@@ -8,48 +8,28 @@ import * as playersDb from '../db/players.js';
 import * as gamesDb from '../db/games.js';
 import { groupRoundsByPlayer, toFlipTableView } from './flip-view.js';
 import { getGameSockets, getLobbyConfig, sendToPlayer } from './connection-manager.js';
-import { flipTimeoutAction, executeFlipAction } from './flip-actions.js';
+import { inRoomOrder } from './room-queue.js';
+import { flipDecisionId, flipTimeoutAction, executeFlipAction } from './flip-actions.js';
 import { scheduleFlipTurnTimeout, cancelFlipTurnTimeout, turnDeadlineFor, clearTurnDeadline } from './flip-turn-timer.js';
 import { FLIP_TURN_TIMEOUT_MS, FLIP_DEV_TURN_TIMEOUT_MS } from './message-handler.js';
 
-/**
- * #394 (Contract C4) — fires when a Flip turn/pending-action's timer
- * (scheduleFlipTurnTimeout, armed by broadcastFlipGameState) elapses with
- * nobody having acted. Re-derives the action from freshly-loaded state
- * (never from anything captured when the timer was armed) and runs it
- * through the EXACT SAME executeFlipAction path a real player's click
- * does — same authorization, same persistence, same broadcast at the end —
- * so there is no separate "auto-action" code path that could authorize or
- * behave differently than a manual one.
- *
- * If the state changed between the timer being armed and this firing (a
- * manual action landed first, or the round otherwise moved on),
- * flipTimeoutAction reads the FRESH state and simply returns null / a
- * now-irrelevant action that executeFlipAction's own authorization refuses
- * — either way this is a no-op rather than a misfire, because it never
- * trusts anything about the state other than what it reads right now.
- */
-async function fireFlipTurnTimeout(gameId: string): Promise<void> {
-  const stored = await flipGamesDb.getFlipGameState(gameId);
-  if (!stored) return;
-  const state = stored as FlipGameState;
-
+// Capture the decision that expires. A delayed callback must never derive
+// an automatic Freeze from the next turn, even when the same seat acts again.
+function armFlipTimeout(gameId: string, state: FlipGameState, delayMs: number): void {
   const action = flipTimeoutAction(state);
-  if (!action || state.turnPlayerId === null) return;
-
-  try {
-    await executeFlipAction(gameId, state.turnPlayerId, action);
-  } catch {
-    // Stale by the time this ran (a manual action already resolved it, or
-    // the round ended) — executeFlipAction's own authorization/engine
-    // guards correctly refused it. Nothing to recover: the next real
-    // broadcast already reflects whatever actually happened.
-    return;
-  }
-
-  const game = await gamesDb.getGameById(gameId);
-  if (!game) return;
-  await broadcastGameState(gameId, game);
+  const actor = state.turnPlayerId;
+  if (!action || !actor) return;
+  const decisionId = flipDecisionId(state);
+  scheduleFlipTurnTimeout(gameId, delayMs, () =>
+    inRoomOrder(gameId, async () => {
+      const applied = await executeFlipAction(gameId, actor, { ...action, decisionId });
+      if (!applied) return;
+      const game = await gamesDb.getGameById(gameId);
+      if (game) await publishGameState(gameId, game);
+    }).catch(() => {
+      console.error('[flip] failed to process expired decision', { gameId });
+    }),
+  );
 }
 
 /**
@@ -66,16 +46,6 @@ async function broadcastFlipGameState(
   gameId: string,
   game: Game,
 ): Promise<void> {
-  // #445 — queried fresh here, not passed in by the caller. Every caller
-  // used to hand this function whatever `players` snapshot it happened to
-  // have computed earlier in its own flow; when two joins (or a join and a
-  // leave) overlapped, the caller whose full async chain finished LAST won
-  // the broadcast to every client, even if its snapshot was the older one —
-  // the classic "reconcile, don't broadcast-and-hope" bug (#445). Querying
-  // at send time means the broadcast that goes out last is also the one
-  // guaranteed to be current, so a client that missed or was overwritten by
-  // a stale message self-corrects on the very next broadcast instead of
-  // staying wrong indefinitely.
   const players = await playersDb.getPlayersByGameId(gameId);
   const stored = await flipGamesDb.getFlipGameState(gameId);
   const state = stored as FlipGameState | null;
@@ -115,38 +85,8 @@ async function broadcastFlipGameState(
     // broadcast, same tradeoff #396 already made for round history.
     const createdVia = await gamesDb.getGameCreatedVia(gameId);
     const durationMs = createdVia === 'dev_seed' ? FLIP_DEV_TURN_TIMEOUT_MS : FLIP_TURN_TIMEOUT_MS;
-    // #394 review round 2 (QA) — turnPlayerId + pendingAction.kind alone is
-    // too coarse: a NESTED Flip 3 drawn while dealing through an outer
-    // one's stack re-sets pendingAction back to the SAME {kind:'flip3'} for
-    // the SAME turnPlayerId, synchronously inside chooseFlip3Target's own
-    // advance() call, with no intervening broadcast in between. That made
-    // the nested target choice inherit whatever time was left on the outer
-    // one instead of getting its own window — a quieter version of the
-    // exact silent-forfeit problem C4 exists to prevent.
-    //
-    // Fix: fold in the id of the card that produced the CURRENT pause. Every
-    // one of the four public mutators (hit/freeze/chooseFreezeTarget/
-    // chooseFlip3Target) resets resolutionLog to [] before calling advance,
-    // and advance() never returns — to a genuine pause OR to "nothing
-    // pending, waiting on the next hit/freeze decision" — without first
-    // drawing and appending at least one card (see the dealQueue and
-    // flip3Stack loops in game.ts's advance()); the very first call at round
-    // start is no exception, since it deals the opening hands before ever
-    // returning. So the LAST resolutionLog entry at the moment this state is
-    // read is always the draw that produced whatever is being timed right
-    // now, and drawFromShoe/buildFlipDeck give every card instance a
-    // globally unique id (flip-cards.ts's `${idPrefix}:${counter}`) — two
-    // states with the same turnPlayerId, same pendingAction.kind AND the
-    // same trailing card id are, by construction, re-broadcasts of the
-    // SAME pause, never two different ones. (The 'start' fallback below is
-    // unreachable for a state that has ever been visible to a client, for
-    // exactly that reason, and only exists so this can't throw on an
-    // unresolved-yet-somehow-empty log.)
-    const lastEvent = state.resolutionLog[state.resolutionLog.length - 1] ?? null;
-    const signature = `${state.turnPlayerId}:${state.pendingAction?.kind ?? 'none'}:${lastEvent?.card.id ?? 'start'}`;
-    turnDeadline = turnDeadlineFor(gameId, signature, durationMs);
-    const remainingMs = Math.max(0, turnDeadline - Date.now());
-    scheduleFlipTurnTimeout(gameId, remainingMs, () => fireFlipTurnTimeout(gameId));
+    turnDeadline = turnDeadlineFor(gameId, flipDecisionId(state), durationMs);
+    armFlipTimeout(gameId, state, Math.max(0, turnDeadline - Date.now()));
   } else {
     cancelFlipTurnTimeout(gameId);
     clearTurnDeadline(gameId);
@@ -172,7 +112,10 @@ async function broadcastFlipGameState(
   // is what keeps the scoreboard correct across a reconnect. Skipped entirely
   // when there is no table, since there can be no history either.
   const flip = state
-    ? toFlipTableView(state, groupRoundsByPlayer(await flipGamesDb.getFlipRoundScores(gameId)), turnDeadline)
+    ? {
+        ...toFlipTableView(state, groupRoundsByPlayer(await flipGamesDb.getFlipRoundScores(gameId)), turnDeadline),
+        decisionId: flipDecisionId(state),
+      }
     : null;
   // #329 (#505 QA finding) — a browser's SECOND connection (#454's
   // architecture) is treated as a reconnect and gets game_state, never
@@ -211,21 +154,13 @@ export function buildPlayerView(wires: Wire[], requestingPlayerId: string): Wire
   });
 }
 
-/**
- * Send full game state to all players in a game, with per-player redaction.
- *
- * #445 — `players` is deliberately NOT a parameter. Every call site used to
- * pass in whatever roster it had already fetched earlier in its own flow;
- * under two overlapping mutations (most reproducibly two joins, but the
- * same race applies to a join racing a leave) the call whose full async
- * chain finished last won the broadcast to every socket, even carrying the
- * OLDER snapshot — a client could end up stuck on a stale roster
- * indefinitely, with nothing to force a correction. Querying fresh here
- * means whichever broadcast actually goes out last is also guaranteed
- * current, so the race can desync a client for at most one message, never
- * permanently. See #445 and the doc comment on broadcastFlipGameState.
- */
-export async function broadcastGameState(
+// Standalone broadcasts must wait for any active command to finish.
+export function broadcastGameState(gameId: string, game: Game): Promise<void> {
+  return inRoomOrder(gameId, () => publishGameState(gameId, game));
+}
+
+// For callers already in the room queue. Project only committed state.
+export async function publishGameState(
   gameId: string,
   game: Game,
 ): Promise<void> {

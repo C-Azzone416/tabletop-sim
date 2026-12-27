@@ -62,7 +62,7 @@ vi.mock("../src/ws/connection-manager.js", () => ({
 }));
 
 vi.mock("../src/ws/state-broadcaster.js", () => ({
-  broadcastGameState: vi.fn(),
+  publishGameState: vi.fn(),
   buildPlayerView: vi.fn((wires) => wires),
 }));
 
@@ -356,7 +356,7 @@ describe("message-handler", () => {
 
       expect(mockEngine.startFlipRoom).toHaveBeenCalledWith("g1", "p0");
       expect(mockEngine.startGame).not.toHaveBeenCalled();
-      expect(mockStateBroadcaster.broadcastGameState).toHaveBeenCalled();
+      expect(mockStateBroadcaster.publishGameState).toHaveBeenCalled();
       // #329 — the lobby config preview stops being relevant once the room
       // leaves 'waiting'.
       expect(mockConnManager.clearLobbyConfig).toHaveBeenCalledWith("g1");
@@ -387,7 +387,7 @@ describe("message-handler", () => {
       await handleMessage(ws, JSON.stringify({ type: "start_game" }));
 
       expect(lastSent(ws)).toEqual({ type: "error", message: "Only the captain can start the game" });
-      expect(mockStateBroadcaster.broadcastGameState).not.toHaveBeenCalled();
+      expect(mockStateBroadcaster.publishGameState).not.toHaveBeenCalled();
     });
 
     it("names the seat-cap rejection instead of collapsing it to Internal error", async () => {
@@ -425,7 +425,7 @@ describe("message-handler", () => {
       await handleMessage(ws, JSON.stringify({ type }));
 
       expect(mockFlipActions.executeFlipAction).toHaveBeenCalledWith("g1", "p1", expected);
-      expect(mockStateBroadcaster.broadcastGameState).toHaveBeenCalled();
+      expect(mockStateBroadcaster.publishGameState).toHaveBeenCalled();
     });
 
     it.each([
@@ -532,7 +532,7 @@ describe("message-handler", () => {
       await handleMessage(ws, JSON.stringify({ type: "flip_hit" }));
 
       expect(lastSent(ws)).toEqual({ type: "error", message: "Not your turn" });
-      expect(mockStateBroadcaster.broadcastGameState).not.toHaveBeenCalled();
+      expect(mockStateBroadcaster.publishGameState).not.toHaveBeenCalled();
     });
   });
 
@@ -544,11 +544,15 @@ describe("message-handler", () => {
       const players = [makePlayer({ id: "p1" }), player];
 
       mockConnManager.getAuthenticatedUser.mockReturnValue({ profileId: "prof-2", name: "Bob" });
+      mockGamesDb.getGameByJoinCode.mockResolvedValue(game);
       mockEngine.joinGame.mockResolvedValue({ game, player, players });
       // #329 — the captain already picked mission 3 before Bob joined.
       mockConnManager.getLobbyConfig.mockReturnValue(3);
 
-      await handleMessage(ws, JSON.stringify({ type: "join_game", joinCode: "ABC123", playerName: "Bob" }));
+      const join = () => handleMessage(ws, JSON.stringify({ type: "join_game", joinCode: "ABC123", playerName: "Bob" }));
+      await Promise.all([join(), join()]);
+
+      expect(mockEngine.joinGame).toHaveBeenCalledTimes(1);
 
       expect(mockEngine.joinGame).toHaveBeenCalledWith("ABC123", "Bob", "prof-2");
       const sent = lastSent(ws) as { type: string; lobbyConfig: unknown };
@@ -635,7 +639,7 @@ describe("message-handler", () => {
       await handleMessage(ws, JSON.stringify({ type: "next_mission", mission: 2 }));
 
       expect(mockEngine.executeNextMission).toHaveBeenCalledWith("g1", "p1", 2);
-      expect(mockStateBroadcaster.broadcastGameState).toHaveBeenCalledWith("g1", game);
+      expect(mockStateBroadcaster.publishGameState).toHaveBeenCalledWith("g1", game);
     });
 
     it("rejects a missing mission as an invalid message (no captain-only/won-lost guard reached)", async () => {
@@ -808,7 +812,7 @@ describe("message-handler", () => {
       await handleMessage(ws, JSON.stringify({ type: "place_info_token", wireId: "w1" }));
 
       expect(mockEngine.executePlaceInfoToken).toHaveBeenCalledWith("g1", "p1", "w1");
-      expect(mockStateBroadcaster.broadcastGameState).toHaveBeenCalledWith("g1", game);
+      expect(mockStateBroadcaster.publishGameState).toHaveBeenCalledWith("g1", game);
     });
 
     it("surfaces the #191 non-blue-wire rejection reason to the client, not a generic Internal error", async () => {
@@ -874,7 +878,17 @@ describe("message-handler", () => {
       expect(mockEngine.leaveGame).not.toHaveBeenCalled();
     });
 
-    it("deregisters the leaving socket before calling the engine", async () => {
+    it("keeps the sender registered when departure rolls back", async () => {
+      const ws = mockSocket();
+      mockConnManager.getConnectionInfo.mockReturnValue({ playerId: "p1", gameId: "g1", socket: ws });
+      mockEngine.leaveGame.mockRejectedValueOnce(new Error("score failed"));
+      await handleMessage(ws, JSON.stringify({ type: "leave_game" }));
+      expect(lastSent(ws)).toEqual({ type: "error", message: "Internal error" });
+      expect(mockConnManager.removeConnection).not.toHaveBeenCalled();
+      expect(mockConnManager.broadcastToGame).not.toHaveBeenCalled();
+    });
+
+    it("deregisters the leaving socket once the leave has committed", async () => {
       const ws = mockSocket();
       mockConnManager.getConnectionInfo.mockReturnValue({ playerId: "p1", gameId: "g1", socket: ws });
       mockEngine.leaveGame.mockResolvedValue({ outcome: "noop" });
@@ -883,6 +897,7 @@ describe("message-handler", () => {
 
       expect(mockConnManager.removeConnection).toHaveBeenCalledWith(ws);
       expect(mockEngine.leaveGame).toHaveBeenCalledWith("g1", "p1");
+      expect(mockEngine.leaveGame).toHaveBeenCalledBefore(mockConnManager.removeConnection);
     });
 
     it("#446 — cancels any still-armed disconnect grace timer for this player: a deliberate leave always supersedes it", async () => {
@@ -903,7 +918,7 @@ describe("message-handler", () => {
       await handleMessage(ws, JSON.stringify({ type: "leave_game" }));
 
       expect(mockConnManager.broadcastToGame).not.toHaveBeenCalled();
-      expect(mockStateBroadcaster.broadcastGameState).not.toHaveBeenCalled();
+      expect(mockStateBroadcaster.publishGameState).not.toHaveBeenCalled();
     });
 
     it("host leaving broadcasts room_closed and deregisters every remaining socket", async () => {
@@ -927,7 +942,7 @@ describe("message-handler", () => {
       expect(mockConnManager.removeConnection).toHaveBeenCalledWith(remaining1);
       expect(mockConnManager.removeConnection).toHaveBeenCalledWith(remaining2);
       // No game_state push for a torn-down room.
-      expect(mockStateBroadcaster.broadcastGameState).not.toHaveBeenCalled();
+      expect(mockStateBroadcaster.publishGameState).not.toHaveBeenCalled();
       // #329 — the room no longer exists; nothing left to preview a config for.
       expect(mockConnManager.clearLobbyConfig).toHaveBeenCalledWith("g1");
     });
@@ -955,7 +970,7 @@ describe("message-handler", () => {
         playerName: "Bob",
         gameEnded: false,
       });
-      expect(mockStateBroadcaster.broadcastGameState).toHaveBeenCalledWith("g1", game);
+      expect(mockStateBroadcaster.publishGameState).toHaveBeenCalledWith("g1", game);
     });
 
     // #432 — a non-host mid-game leave that a per-game dispatch point (Wire
@@ -988,7 +1003,7 @@ describe("message-handler", () => {
       // The reset-to-waiting game_state still follows — remaining clients'
       // Lobby view (once #454 lands) comes from this broadcast, same path
       // as any other game_state push, not a separate mechanism.
-      expect(mockStateBroadcaster.broadcastGameState).toHaveBeenCalledWith("g1", resetGame);
+      expect(mockStateBroadcaster.publishGameState).toHaveBeenCalledWith("g1", resetGame);
     });
   });
 
@@ -1040,7 +1055,7 @@ describe("message-handler", () => {
 
       await handleMessage(ws, JSON.stringify({ type: "update_player_count", maxPlayers: 4 }));
 
-      expect(mockStateBroadcaster.broadcastGameState).toHaveBeenCalledWith("g1", game);
+      expect(mockStateBroadcaster.publishGameState).toHaveBeenCalledWith("g1", game);
     });
 
     // Every engine rejection (#438's gates) must reach the requesting
@@ -1343,7 +1358,7 @@ describe("message-handler", () => {
         playerName: "Bob",
         gameEnded: true,
       });
-      expect(mockStateBroadcaster.broadcastGameState).toHaveBeenCalledWith("g1", resetGame);
+      expect(mockStateBroadcaster.publishGameState).toHaveBeenCalledWith("g1", resetGame);
     });
 
     it("never throws even if the engine call fails once the window elapses — the socket is already closing", async () => {

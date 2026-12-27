@@ -22,7 +22,8 @@
     "@tabletop/shared": "*",
     "fastify": "^5",
     "pg": "^8",
-    "tsx": "^4"
+    "tsx": "^4",
+    "ws": "^8.23.3"
   },
   "devDependencies": {
     "@types/node": "^20",

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { buildFlipDeck, buildFlipGameState, flipCards, type FlipGameState } from "@tabletop/game-flip";
 
+vi.mock("../src/db/client.js", () => ({ gameAction: (fn: unknown) => fn }));
 vi.mock("../src/db/flip-games.js", () => ({
   getFlipGameState: vi.fn(),
   saveFlipGameState: vi.fn(),
@@ -123,23 +124,24 @@ describe("recording a round when it scores (#396)", () => {
     expect(p1.breakdown).toMatchObject({ plusSum: 0, total: 0, busted: true });
   });
 
-  // Losing a history row must not cost a player their turn: the score is
-  // already in totalScore in the state blob, which is the figure of record.
-  it("does not fail the action when recording the round throws", async () => {
+  it("propagates a score write failure so the transaction can roll back", async () => {
     mockDb.getFlipGameState.mockResolvedValue(
       stacked([], { p1: ["4"] }, { statuses: { p0: "frozen" } }),
     );
     mockDb.recordFlipRoundScores.mockRejectedValueOnce(new Error("db down"));
 
-    await expect(executeFlipAction("g1", "p1", { kind: "freeze" })).resolves.toBeUndefined();
+    await expect(executeFlipAction("g1", "p1", { kind: "freeze" })).rejects.toThrow("db down");
     expect(mockDb.saveFlipGameState).toHaveBeenCalledTimes(1);
   });
 
-  // Guards against double-counting if the same state were replayed.
-  it("does not re-record a round that was already the last result", async () => {
+  it("does not record the previous round again when the dealer starts a new one", async () => {
     const ended = buildFlipGameState({
       players: seats,
       phase: "awaiting-round-start",
+      roundNumber: 1,
+      dealerIndex: 0,
+      shoe: buildFlipDeck("next-round"),
+      totalScores: { p0: 5, p1: 9 },
       lastRoundResult: {
         roundNumber: 1,
         scores: { p0: 5, p1: 9 },
@@ -148,9 +150,14 @@ describe("recording a round when it scores (#396)", () => {
       },
     });
     mockDb.getFlipGameState.mockResolvedValue(ended);
-
-    // Any action on this state is rejected, so nothing is recorded either.
     await expect(executeFlipAction("g1", "p1", { kind: "hit" })).rejects.toThrow();
+    await executeFlipAction("g1", "p0", { kind: "start-round" });
+    expect(mockDb.saveFlipGameState).toHaveBeenCalledTimes(1);
+    expect(mockDb.saveFlipGameState.mock.calls[0][1]).toMatchObject({
+      roundNumber: 2,
+      phase: "round-in-progress",
+      lastRoundResult: ended.lastRoundResult,
+    });
     expect(mockDb.recordFlipRoundScores).not.toHaveBeenCalled();
   });
 });

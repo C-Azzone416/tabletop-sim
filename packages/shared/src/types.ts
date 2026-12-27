@@ -168,6 +168,14 @@ export const DEV_SEAT_SWITCH_CLOSE_CODE = 4700;
  */
 export type LobbyConfigValue = number | Record<string, unknown>;
 
+export type FlipClientMessage = { decisionId?: string } & (
+  | { type: 'flip_start_round' }
+  | { type: 'flip_hit' }
+  | { type: 'flip_freeze' }
+  | { type: 'flip_choose_freeze_target'; targetPlayerId: string }
+  | { type: 'flip_choose_flip3_target'; targetPlayerId: string }
+);
+
 export type ClientMessage =
   // #437 — maxPlayers is the host's chosen room capacity, required of the
   // caller for the same reason gameType is (#313): no client-side default,
@@ -196,11 +204,7 @@ export type ClientMessage =
   // #358 — the dealer triggers each round explicitly, including the first;
   // without this there is no way to start play after a seed, or the next
   // round after one ends.
-  | { type: 'flip_start_round' }
-  | { type: 'flip_hit' }
-  | { type: 'flip_freeze' }
-  | { type: 'flip_choose_freeze_target'; targetPlayerId: string }
-  | { type: 'flip_choose_flip3_target'; targetPlayerId: string }
+  | FlipClientMessage
   // #431 — no payload: the actor comes from the socket's authenticated
   // binding, same reasoning as the Flip actions above.
   | { type: 'leave_game' }

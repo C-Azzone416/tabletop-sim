@@ -5,7 +5,8 @@ import * as engine from '../engine/game-engine.js';
 import * as gamesDb from '../db/games.js';
 import * as playersDb from '../db/players.js';
 import * as connManager from './connection-manager.js';
-import { broadcastGameState, buildPlayerView } from './state-broadcaster.js';
+import { inRoomOrder } from './room-queue.js';
+import { publishGameState, buildPlayerView } from './state-broadcaster.js';
 import { executeFlipAction, type FlipActionKind } from './flip-actions.js';
 
 type ActionLogger = { info: (data: object, msg?: string) => void; debug: (data: object, msg?: string) => void };
@@ -30,6 +31,9 @@ function isValidName(val: unknown): val is string {
 function validateMessage(parsed: unknown): ClientMessage | null {
   if (typeof parsed !== 'object' || parsed === null || !('type' in parsed)) return null;
   const msg = parsed as Record<string, unknown>;
+  const decisionId = typeof msg.type === 'string' && msg.type.startsWith('flip_') ? msg.decisionId : undefined;
+  if (decisionId !== undefined && (!isNonEmptyString(decisionId) || decisionId.length > 256)) return null;
+  const decision = decisionId === undefined ? {} : { decisionId };
 
   switch (msg.type) {
     case 'create_game':
@@ -82,17 +86,17 @@ function validateMessage(parsed: unknown): ClientMessage | null {
     // flip-actions.ts against the engine. Note there is no acting-player field
     // to validate — the actor comes from the socket binding.
     case 'flip_start_round':
-      return { type: 'flip_start_round' };
+      return { type: 'flip_start_round', ...decision };
     case 'flip_hit':
-      return { type: 'flip_hit' };
+      return { type: 'flip_hit', ...decision };
     case 'flip_freeze':
-      return { type: 'flip_freeze' };
+      return { type: 'flip_freeze', ...decision };
     case 'flip_choose_freeze_target':
       if (!isNonEmptyString(msg.targetPlayerId)) return null;
-      return { type: 'flip_choose_freeze_target', targetPlayerId: msg.targetPlayerId };
+      return { type: 'flip_choose_freeze_target', targetPlayerId: msg.targetPlayerId, ...decision };
     case 'flip_choose_flip3_target':
       if (!isNonEmptyString(msg.targetPlayerId)) return null;
-      return { type: 'flip_choose_flip3_target', targetPlayerId: msg.targetPlayerId };
+      return { type: 'flip_choose_flip3_target', targetPlayerId: msg.targetPlayerId, ...decision };
     case 'leave_game':
       return { type: 'leave_game' };
     case 'update_player_count':
@@ -124,14 +128,26 @@ function validateMessage(parsed: unknown): ClientMessage | null {
 
 const DB_TIMEOUT_MS = 10_000;
 
-function withTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<T>((_, reject) =>
-      setTimeout(() => reject(new Error(`DB timeout: ${label}`)), DB_TIMEOUT_MS)
-    ),
-  ]);
+// A Promise race cannot cancel a write. Only use it for lookups. Room
+// mutations await the database's own timeout and rollback before yielding.
+async function withTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`DB timeout: ${label}`)), DB_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
+
+// Older clients have no decision ID. Coalesce identical clicks only while
+// one is outstanding. A subsequent intentional Hit is a separate decision.
+const pendingClicks = new Set<string>();
+const entering = new WeakSet<WebSocket>();
 
 export async function handleMessage(socket: WebSocket, raw: string, log?: ActionLogger): Promise<void> {
   let parsed: unknown;
@@ -149,6 +165,43 @@ export async function handleMessage(socket: WebSocket, raw: string, log?: Action
   }
 
   const priorInfo = connManager.getConnectionInfo(socket);
+  const run = () => dispatch(socket, msg, priorInfo, log);
+  if (msg.type === 'join_game' || msg.type === 'create_game') {
+    if (entering.has(socket)) return;
+    entering.add(socket);
+    try {
+      await run();
+    } finally {
+      entering.delete(socket);
+    }
+    return;
+  }
+  if (!priorInfo) return run();
+
+  const legacyFlip = msg.type.startsWith('flip_') && !('decisionId' in msg);
+  if (!legacyFlip && msg.type !== 'reveal_reds') return inRoomOrder(priorInfo.gameId, run);
+  const click = JSON.stringify([priorInfo.gameId, priorInfo.playerId, msg]);
+  if (pendingClicks.has(click)) return;
+  pendingClicks.add(click);
+  try {
+    await inRoomOrder(priorInfo.gameId, run);
+  } finally {
+    pendingClicks.delete(click);
+  }
+}
+
+async function dispatch(
+  socket: WebSocket,
+  msg: ClientMessage,
+  priorInfo: ReturnType<typeof connManager.getConnectionInfo>,
+  log?: ActionLogger,
+): Promise<void> {
+  if (priorInfo && connManager.getConnectionInfo(socket) !== priorInfo) {
+    // Navigating away can close the socket while its explicit leave waits.
+    // Honor that leave only during this player's unreclaimed grace period.
+    if (msg.type !== 'leave_game' || !connManager.hasPendingLeave(priorInfo.playerId)
+      || connManager.getPlayerSocket(priorInfo.gameId, priorInfo.playerId)) return;
+  }
   let actionResult: ActionResult = 'success';
 
   try {
@@ -190,22 +243,23 @@ export async function handleMessage(socket: WebSocket, raw: string, log?: Action
         await handleNextMission(socket, msg.mission);
         break;
       case 'flip_start_round':
-        await handleFlipAction(socket, { kind: 'start-round' });
+        await handleFlipAction(socket, { kind: 'start-round' }, msg.decisionId);
         break;
       case 'flip_hit':
-        await handleFlipAction(socket, { kind: 'hit' });
+        await handleFlipAction(socket, { kind: 'hit' }, msg.decisionId);
         break;
       case 'flip_freeze':
-        await handleFlipAction(socket, { kind: 'freeze' });
+        await handleFlipAction(socket, { kind: 'freeze' }, msg.decisionId);
         break;
       case 'flip_choose_freeze_target':
-        await handleFlipAction(socket, { kind: 'choose-freeze-target', targetPlayerId: msg.targetPlayerId });
+        await handleFlipAction(socket, { kind: 'choose-freeze-target', targetPlayerId: msg.targetPlayerId }, msg.decisionId);
         break;
       case 'flip_choose_flip3_target':
-        await handleFlipAction(socket, { kind: 'choose-flip3-target', targetPlayerId: msg.targetPlayerId });
+        await handleFlipAction(socket, { kind: 'choose-flip3-target', targetPlayerId: msg.targetPlayerId }, msg.decisionId);
         break;
       case 'leave_game':
-        await handleLeaveGame(socket);
+        if (!priorInfo) throw new Error('Not connected to a game');
+        await performLeave(priorInfo.gameId, priorInfo.playerId, socket);
         break;
       case 'update_player_count':
         await handleUpdatePlayerCount(socket, msg.maxPlayers);
@@ -291,7 +345,7 @@ async function handleCreateGame(socket: WebSocket, _playerName: string, gameType
   // #437 — maxPlayers's own bounds check (against gameType's registry entry)
   // lives inside engine.createGame, the one place both this handler and the
   // dev seed go through.
-  const { game, player } = await withTimeout(engine.createGame(user.name, gameType, maxPlayers, user.profileId), 'createGame');
+  const { game, player } = await engine.createGame(user.name, gameType, maxPlayers, user.profileId);
   connManager.registerConnection(socket, player.id, game.id);
 
   // #329 — no config has been set yet; the captain's own client sends the
@@ -314,7 +368,7 @@ async function handleCreateGame(socket: WebSocket, _playerName: string, gameType
  * `game_state` broadcast, which is also what makes another player's Freeze or
  * Flip 3 target choice visible to the whole table.
  */
-async function handleFlipAction(socket: WebSocket, action: FlipActionKind): Promise<void> {
+async function handleFlipAction(socket: WebSocket, action: FlipActionKind, decisionId?: string): Promise<void> {
   const info = connManager.getConnectionInfo(socket);
   if (!info) throw new Error('Not connected to a game');
 
@@ -324,14 +378,21 @@ async function handleFlipAction(socket: WebSocket, action: FlipActionKind): Prom
   // would otherwise reach the engine with no Flip state and fail obscurely.
   if (game.gameType !== 'flip') throw new Error('Not a Flip game');
 
-  await withTimeout(executeFlipAction(info.gameId, info.playerId, action), 'flipAction');
+  await executeFlipAction(info.gameId, info.playerId, decisionId ? { ...action, decisionId } : action);
 
-  await broadcastGameState(info.gameId, game);
+  await publishGameState(info.gameId, game);
 }
 
 async function handleJoinGame(socket: WebSocket, joinCode: string, _playerName: string): Promise<void> {
+  getAuthenticatedUser(socket);
+  const target = await withTimeout(gamesDb.getGameByJoinCode(joinCode), 'getGameByJoinCode');
+  if (!target) throw new Error('Game not found');
+  return inRoomOrder(target.id, () => joinRoom(socket, joinCode));
+}
+
+async function joinRoom(socket: WebSocket, joinCode: string): Promise<void> {
   const user = getAuthenticatedUser(socket);
-  const { game, player, players } = await withTimeout(engine.joinGame(joinCode, user.name, user.profileId), 'joinGame');
+  const { game, player, players } = await engine.joinGame(joinCode, user.name, user.profileId);
   connManager.registerConnection(socket, player.id, game.id);
 
   // #329 — carries whatever the captain has already picked, so a late
@@ -353,7 +414,7 @@ async function handleJoinGame(socket: WebSocket, joinCode: string, _playerName: 
   // #445 — broadcastGameState queries the roster fresh itself now, rather
   // than trusting this `players` snapshot (which is only ever correct for
   // the ack above, not for a broadcast racing another join/leave).
-  await broadcastGameState(game.id, game);
+  await publishGameState(game.id, game);
 }
 
 async function handleStartGame(socket: WebSocket, mission: number): Promise<void> {
@@ -366,10 +427,7 @@ async function handleStartGame(socket: WebSocket, mission: number): Promise<void
   // to send and the client sat on the lobby forever.
   const existing = await withTimeout(gamesDb.getGameById(info.gameId), 'getGameById');
   if (existing?.gameType === 'flip') {
-    const { game } = await withTimeout(
-      engine.startFlipRoom(info.gameId, info.playerId),
-      'startFlipRoom',
-    );
+    const { game } = await engine.startFlipRoom(info.gameId, info.playerId);
     // #329 — the lobby config preview stops being relevant the moment the
     // room leaves 'waiting'; the mission/config that actually mattered was
     // already committed into the start itself.
@@ -377,11 +435,11 @@ async function handleStartGame(socket: WebSocket, mission: number): Promise<void
     // Flip has no per-player view, so the ordinary broadcast is the whole
     // story — no `game_started` snowflake needed. The table arrives at
     // awaiting-round-start with the dealer's Start Round button live.
-    await broadcastGameState(info.gameId, game);
+    await publishGameState(info.gameId, game);
     return;
   }
 
-  const { game, players, wires, candidates } = await withTimeout(engine.startGame(info.gameId, info.playerId, mission), 'startGame');
+  const { game, players, wires, candidates } = await engine.startGame(info.gameId, info.playerId, mission);
   connManager.clearLobbyConfig(info.gameId);
 
   // Send game_started with per-player wire views
@@ -397,10 +455,7 @@ async function handleNextMission(socket: WebSocket, mission: number): Promise<vo
   const info = connManager.getConnectionInfo(socket);
   if (!info) throw new Error('Not connected to a game');
 
-  const { game } = await withTimeout(
-    engine.executeNextMission(info.gameId, info.playerId, mission),
-    'executeNextMission',
-  );
+  const { game } = await engine.executeNextMission(info.gameId, info.playerId, mission);
 
   // game_state, same as every other turn action — not the game_started
   // snowflake handleStartGame uses for the one-time lobby transition. The
@@ -408,29 +463,26 @@ async function handleNextMission(socket: WebSocket, mission: number): Promise<vo
   // (executeNextMission cleared the prior mission's), and it includes
   // localPlayerId, which the overlay-to-board transition needs same as any
   // other live state push.
-  await broadcastGameState(info.gameId, game);
+  await publishGameState(info.gameId, game);
 }
 
 async function handlePlaceInfoToken(socket: WebSocket, wireId: string): Promise<void> {
   const info = connManager.getConnectionInfo(socket);
   if (!info) throw new Error('Not connected to a game');
 
-  await withTimeout(engine.executePlaceInfoToken(info.gameId, info.playerId, wireId), 'executePlaceInfoToken');
+  await engine.executePlaceInfoToken(info.gameId, info.playerId, wireId);
 
   // Broadcast full game state so all players see the new info token
   const game = await gamesDb.getGameById(info.gameId);
   if (!game) throw new Error('Game not found');
-  await broadcastGameState(info.gameId, game);
+  await publishGameState(info.gameId, game);
 }
 
 async function handleProposeDualCut(socket: WebSocket, targetWireId: string, guessedValue: string): Promise<void> {
   const info = connManager.getConnectionInfo(socket);
   if (!info) throw new Error('Not connected to a game');
 
-  const { game: _game, wire, targetPlayer } = await withTimeout(
-    engine.executeProposeDualCut(info.gameId, info.playerId, targetWireId, guessedValue),
-    'executeProposeDualCut',
-  );
+  const { game: _game, wire, targetPlayer } = await engine.executeProposeDualCut(info.gameId, info.playerId, targetWireId, guessedValue);
 
   const notification: ServerMessage = {
     type: 'dual_cut_proposed',
@@ -463,10 +515,7 @@ async function handleRespondDualCut(socket: WebSocket, accepted: boolean): Promi
   const info = connManager.getConnectionInfo(socket);
   if (!info) throw new Error('Not connected to a game');
 
-  const result = await withTimeout(
-    engine.executeRespondDualCut(info.gameId, info.playerId, accepted),
-    'executeRespondDualCut',
-  );
+  const result = await engine.executeRespondDualCut(info.gameId, info.playerId, accepted);
 
   const players = await playersDb.getPlayersByGameId(info.gameId);
 
@@ -485,7 +534,7 @@ async function handleRespondDualCut(socket: WebSocket, accepted: boolean): Promi
       const stateMsg: ServerMessage = { type: 'game_state', game, players, wires: playerWireView, infoTokens: [], validationTokens: [], localPlayerId: playerId, candidates: [], lobbyConfig: connManager.getLobbyConfig(info.gameId) };
       playerSocket.send(JSON.stringify(stateMsg));
     }
-    await broadcastGameState(info.gameId, game);
+    await publishGameState(info.gameId, game);
 
     // Notify the proposer to complete their half of the dual cut
     const pendingWire = updatedWires[0];
@@ -505,7 +554,7 @@ async function handleRespondDualCut(socket: WebSocket, accepted: boolean): Promi
 
   const updatedGame = await gamesDb.getGameById(info.gameId);
   if (updatedGame) {
-    await broadcastGameState(info.gameId, updatedGame);
+    await publishGameState(info.gameId, updatedGame);
   }
 
   return announceGameOver(info.gameId, game, 'Wrong guess cost the last life!') ?? 'fail';
@@ -515,16 +564,13 @@ async function handleCompleteDualCut(socket: WebSocket, ownWireId: string): Prom
   const info = connManager.getConnectionInfo(socket);
   if (!info) throw new Error('Not connected to a game');
 
-  const { turn, game, updatedWires } = await withTimeout(
-    engine.executeCompleteDualCut(info.gameId, info.playerId, ownWireId),
-    'executeCompleteDualCut',
-  );
+  const { turn, game, updatedWires } = await engine.executeCompleteDualCut(info.gameId, info.playerId, ownWireId);
 
   sendTurnResult(info.gameId, turn, game, updatedWires);
 
   const updatedGame = await gamesDb.getGameById(info.gameId);
   if (updatedGame) {
-    await broadcastGameState(info.gameId, updatedGame);
+    await publishGameState(info.gameId, updatedGame);
   }
 
   return announceGameOver(info.gameId, game, 'Detonator reached skull!') ?? 'success';
@@ -534,7 +580,7 @@ async function handleSoloCut(socket: WebSocket, wireValue: string): Promise<Acti
   const info = connManager.getConnectionInfo(socket);
   if (!info) throw new Error('Not connected to a game');
 
-  const { turn, game, updatedWires } = await withTimeout(engine.executeSoloCut(info.gameId, info.playerId, wireValue), 'executeSoloCut');
+  const { turn, game, updatedWires } = await engine.executeSoloCut(info.gameId, info.playerId, wireValue);
 
   sendTurnResult(info.gameId, turn, game, updatedWires);
 
@@ -545,7 +591,7 @@ async function handleDoubleDetector(socket: WebSocket, targetWireId: string, tar
   const info = connManager.getConnectionInfo(socket);
   if (!info) throw new Error('Not connected to a game');
 
-  const { turn, game } = await withTimeout(engine.executeDoubleDetector(info.gameId, info.playerId, targetWireId, targetWireId2), 'executeDoubleDetector');
+  const { turn, game } = await engine.executeDoubleDetector(info.gameId, info.playerId, targetWireId, targetWireId2);
 
   // Only the requesting player sees the result detail
   const response: ServerMessage = { type: 'turn_result', turn, game, updatedWires: [] };
@@ -559,7 +605,7 @@ async function handleRevealReds(socket: WebSocket): Promise<void> {
   const info = connManager.getConnectionInfo(socket);
   if (!info) throw new Error('Not connected to a game');
 
-  const { turn, game, updatedWires } = await withTimeout(engine.executeRevealReds(info.gameId, info.playerId), 'executeRevealReds');
+  const { turn, game, updatedWires } = await engine.executeRevealReds(info.gameId, info.playerId);
 
   // Broadcast revealed wires — everyone sees red values now (owner sees via 'revealed' status)
   sendTurnResult(info.gameId, turn, game, updatedWires);
@@ -569,7 +615,7 @@ async function handlePlayerReady(socket: WebSocket): Promise<void> {
   const info = connManager.getConnectionInfo(socket);
   if (!info) throw new Error('Not connected to a game');
 
-  const { players } = await withTimeout(engine.executePlayerReady(info.gameId, info.playerId), 'executePlayerReady');
+  const { players } = await engine.executePlayerReady(info.gameId, info.playerId);
 
   const response: ServerMessage = { type: 'players_updated', players };
   connManager.broadcastToGame(info.gameId, response);
@@ -584,9 +630,9 @@ async function handleUpdatePlayerCount(socket: WebSocket, maxPlayers: number): P
   const info = connManager.getConnectionInfo(socket);
   if (!info) throw new Error('Not connected to a game');
 
-  const { game } = await withTimeout(engine.updatePlayerCount(info.gameId, info.playerId, maxPlayers), 'updatePlayerCount');
+  const { game } = await engine.updatePlayerCount(info.gameId, info.playerId, maxPlayers);
 
-  await broadcastGameState(info.gameId, game);
+  await publishGameState(info.gameId, game);
 }
 
 // #329 — the platform validates who may send this and when (captain,
@@ -607,11 +653,14 @@ async function handleUpdateLobbyConfig(socket: WebSocket, config: LobbyConfigVal
   connManager.broadcastToGame(info.gameId, update);
 }
 
-// #431 — shared by handleLeaveGame and handleDisconnect below. Deregistering
-// the departing socket happens in both callers BEFORE this runs, so the
-// broadcasts here never reach the player who just left.
-async function performLeave(gameId: string, playerId: string): Promise<void> {
-  const result = await withTimeout(engine.leaveGame(gameId, playerId), 'leaveGame');
+// Explicit leave and grace expiry share the same transaction and notices.
+async function performLeave(gameId: string, playerId: string, socket?: WebSocket): Promise<void> {
+  const result = await engine.leaveGame(gameId, playerId);
+  // Keep a failed departure retryable, but exclude the leaver from notices.
+  if (socket) {
+    connManager.removeConnection(socket);
+    connManager.cancelPendingLeave(playerId);
+  }
 
   if (result.outcome === 'noop') return;
 
@@ -655,19 +704,7 @@ async function performLeave(gameId: string, playerId: string): Promise<void> {
   connManager.broadcastToGame(gameId, notice);
 
   const game = await gamesDb.getGameById(gameId);
-  if (game) await broadcastGameState(gameId, game);
-}
-
-async function handleLeaveGame(socket: WebSocket): Promise<void> {
-  const info = connManager.getConnectionInfo(socket);
-  if (!info) throw new Error('Not connected to a game');
-
-  connManager.removeConnection(socket);
-  // #446 — a deliberate leave always supersedes a still-armed grace timer
-  // from an earlier disconnect on this same player (a reconnect normally
-  // cancels it already; defensive here against ordering it doesn't cover).
-  connManager.cancelPendingLeave(info.playerId);
-  await performLeave(info.gameId, info.playerId);
+  if (game) await publishGameState(gameId, game);
 }
 
 // #446 — how long a disconnected player's seat is held before a WS close is
@@ -725,13 +762,11 @@ export const FLIP_DEV_TURN_TIMEOUT_MS = Number(process.env.FLIP_DEV_TURN_TIMEOUT
  *
  * So a disconnect now ARMS a leave rather than performing one immediately.
  * connection-manager.schedulePendingLeave holds it for DISCONNECT_GRACE_MS;
- * the WS upgrade handler in app.ts cancels it as the first thing it does
- * once it identifies a reconnecting player (before registerConnection —
- * see app.ts). No branch here (or in cancelPendingLeave's caller) treats
+ * reconnect and grace expiry run in room order and check the current
+ * binding before leaving. No branch here (or in the upgrade handler) treats
  * the host differently: the ambiguity a WS close creates is identical for
  * host and non-host, so the window is symmetric. Explicit leave_game
- * (handleLeaveGame above) is untouched — a deliberate leave stays
- * immediate, which is exactly where Caroline's original ruling was aimed.
+ * skips the grace period and runs in the same order as the room's moves.
  *
  * Called from the WS `close`/`error` handlers in app.ts. Never throws: the
  * socket is already closing, there is nowhere to send an error — and
@@ -740,7 +775,7 @@ export const FLIP_DEV_TURN_TIMEOUT_MS = Number(process.env.FLIP_DEV_TURN_TIMEOUT
 export function handleDisconnect(socket: WebSocket, closeCode?: number, log?: ActionLogger): void {
   const info = connManager.getConnectionInfo(socket);
   connManager.removeConnection(socket);
-  if (!info) return;
+  if (!info || connManager.getPlayerSocket(info.gameId, info.playerId)) return;
 
   // #462 — a DevPanel seat switch closes the OLD seat's socket with this
   // specific code before immediately opening a new one for a DIFFERENT
@@ -770,7 +805,10 @@ export function handleDisconnect(socket: WebSocket, closeCode?: number, log?: Ac
   if (isDevSeatSwitch) return;
 
   connManager.schedulePendingLeave(info.playerId, DISCONNECT_GRACE_MS, async () => {
-    await performLeave(info.gameId, info.playerId).catch((err) => {
+    await inRoomOrder(info.gameId, async () => {
+      if (connManager.getPlayerSocket(info.gameId, info.playerId) || connManager.hasPendingLeave(info.playerId)) return;
+      await performLeave(info.gameId, info.playerId);
+    }).catch((err) => {
       log?.info({ gameId: info.gameId, playerId: info.playerId, err }, '[ws] leave-on-disconnect failed');
     });
   });

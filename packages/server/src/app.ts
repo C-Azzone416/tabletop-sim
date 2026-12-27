@@ -8,9 +8,10 @@ import * as playersDb from './db/players.js';
 import * as profilesDb from './db/profiles.js';
 import * as outcomesDb from './db/outcomes.js';
 import { handleMessage, handleDisconnect } from './ws/message-handler.js';
-import { setAuthenticatedUser, registerConnection, cancelPendingLeave, broadcastToGame } from './ws/connection-manager.js';
+import { setAuthenticatedUser, registerConnection, hasPendingLeave, cancelPendingLeave, broadcastToGame } from './ws/connection-manager.js';
 import { authenticateUpgrade, authenticateProfile } from './ws/auth.js';
-import { broadcastGameState } from './ws/state-broadcaster.js';
+import { publishGameState } from './ws/state-broadcaster.js';
+import { inRoomOrder } from './ws/room-queue.js';
 import { TRUST_PROXY_ONE_HOP } from './trust-proxy.js';
 import { registerDevRoutes } from './dev/routes.js';
 
@@ -326,8 +327,7 @@ export async function buildApp() {
     // #431/#446 — a disconnect arms a deferred leave rather than performing
     // one immediately (see handleDisconnect's doc comment): this session's
     // own reconnects (a reload, a seat switch) must not read as leaving.
-    // The reconnect branch below cancels the timer the instant it
-    // identifies the same player reconnecting.
+    // Reconnect and grace expiry take their place in the same room queue.
     socket.on('close', (code: number) => {
       handleDisconnect(socket, code, app.log);
     });
@@ -351,40 +351,32 @@ export async function buildApp() {
       try {
         const player = await playersDb.getActivePlayerByProfileId(user.profileId);
         if (player) {
-          // #446 — first thing, before anything else: this player still has
-          // a row, so any disconnect grace timer armed for them was this
-          // exact reconnect, not a departure. Cancelling here (rather than
-          // after registerConnection/broadcast) closes the gap where a
-          // slow-to-cancel timer could still fire mid-reconnect and delete
-          // the room out from under it.
-          //
-          // #448 — the return value says whether a timer WAS actually
-          // pending: only then did remaining clients ever see a
-          // player_reconnecting notice to clear, so only then is a
-          // player_reconnected worth sending. A brand-new connection (no
-          // prior disconnect, e.g. this player's very first join) has
-          // nothing to clear and would just be broadcast noise.
-          const wasPending = cancelPendingLeave(player.id);
-          const game = await gamesDb.getGameById(player.gameId);
-          if (game) {
+          const reconnecting = hasPendingLeave(player.id);
+          await inRoomOrder(player.gameId, async () => {
+            // A queued leave may have committed while the upgrade was waiting.
+            const game = await gamesDb.getGameById(player.gameId);
+            const seated = await playersDb.getPlayerById(player.id);
+            if (!game || seated?.gameId !== game.id || socket.readyState !== 1) return;
+            const wasPending = cancelPendingLeave(player.id);
             registerConnection(socket, player.id, game.id);
             app.log.info({ gameId: game.id, playerId: player.id }, '[WS /ws] player reconnected');
-            if (wasPending) {
+            if (wasPending || reconnecting) {
               const reconnectedNotice: ServerMessage = { type: 'player_reconnected', playerId: player.id };
               broadcastToGame(game.id, reconnectedNotice);
             }
-            await broadcastGameState(game.id, game);
-          }
+            await publishGameState(game.id, game);
+          });
         }
       } catch (err) {
         app.log.error({ err }, '[WS /ws] reconnect lookup error');
       }
 
       // Auth and reconnect complete — replay buffered messages in order
-      authComplete = true;
       for (const buffered of pendingMessages) {
         await handleMessage(socket, buffered.toString(), app.log);
       }
+      pendingMessages.length = 0;
+      authComplete = true;
     } catch (err) {
       app.log.error({ err }, '[WS /ws] upgrade error');
       socket.close(4000, 'Internal error');
