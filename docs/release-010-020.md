@@ -26,10 +26,10 @@ An unsuccessful startup can still leave changed data.
    using a read-only connection. Check `SELECT to_regclass('_migrations')`
    first. If the result is null or access fails, stop. The
    [read-only inventory](../db/check-release-010-020.sql) compares exact
-   filenames and timestamps. Expect 001–009 applied. Record the status of each
-   of 010–020. Pause for any gap, unexpected name, partial upgrade or mismatch
-   with the actual schema. A ledger row alone cannot verify the DDL. Never
-   remove ledger rows to force a retry.
+   filenames and shows when each was recorded. Expect 001–009 applied.
+   Record the status of 010–020. Pause for gaps, unexpected names, partial
+   upgrades or a mismatch with the actual schema. A ledger row alone cannot
+   verify the DDL. Never remove ledger rows to force a retry.
 4. **Bagel** drains writers and WebSocket sessions for the cutover. Prevent
    old and new instances from serving traffic together. Take a full, consistent
    provider snapshot or pin a verified point-in-time recovery position
@@ -85,11 +85,21 @@ after 019. Player deletion cleared the turn and wire deletion cleared both
 targets. Restoring a 009 snapshot into a second disposable instance recovered
 the original code, turn holder, wire references and ledger. The old room
 insert succeeded there. Injected failures at the end of 019 and 020 each
-rolled back that file's changes and left its ledger entry absent. Retry completed the
-remaining steps and the following run found none pending. The inventory
+rolled back that file's changes and left its ledger entry absent. A retry
+completed the remaining steps. The next run found none pending. The inventory
 also flagged an unexpected filename in a read-only transaction. These tests
 use synthetic data. Bagel still needs to verify the real backup and the
 matching application separately.
+
+To reproduce the compatibility check, use only a disposable in-memory
+PostgreSQL instance. Apply the baseline through 009, then apply each file
+in order in its own transaction. After each commit, try the previous insert
+with a fresh six-character code and mission 1. Compare it with the new insert
+that also supplies game type, capacity and origin once 018 has run. To test
+019 independently, use a separate copy through 017 and apply just 019 there.
+Never skip 018 on a deployment. The previous Wire engine also passed hosting,
+four-player setup, a detector turn and the profile rejoin lookup through 017
+and on the restored 009 snapshot using the in-memory SQL connection.
 
 ## Cutover and recovery
 
