@@ -11,6 +11,7 @@ import * as candidatesDb from '../db/candidates.js';
 import { startFlipGame, leaveGame as applyFlipLeave, type FlipGameState } from '@tabletop/game-flip';
 import * as flipGamesDb from '../db/flip-games.js';
 import { dealWires } from './wire-dealer.js';
+import { saveFlipTransition } from './flip-persistence.js';
 
 // #170 — the single way a game reaches 'won'/'lost'. Besides the status
 // transition, records the mission outcome for every seated profile
@@ -309,8 +310,8 @@ async function dispatchFlipMidGameLeave(
 
   const stored = await flipGamesDb.getFlipGameState(gameId);
   if (stored) {
-    const next = applyFlipLeave(stored as FlipGameState, playerId);
-    await flipGamesDb.saveFlipGameState(gameId, next);
+    const before = stored as FlipGameState;
+    await saveFlipTransition(gameId, before, applyFlipLeave(before, playerId));
   }
   // #434 — the leaver's score is removed entirely, completed rounds
   // included, regardless of whether Flip state was found above (a missing

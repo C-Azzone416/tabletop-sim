@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { buildFlipGameState, flipCards } from "@tabletop/game-flip";
 import { makeGame, makePlayer, makeWire, makeTurn, resetIds } from "./fixtures.js";
 
 // Mock all DB modules
@@ -2523,6 +2524,49 @@ describe("game-engine", () => {
 
         // The leaver's score history is scrubbed, completed rounds included.
         expect(mockFlipGamesDb.deleteFlipRoundScoresByPlayer).toHaveBeenCalledWith("g1", "p2");
+        expect(mockFlipGamesDb.recordFlipRoundScores).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        { prior: 0, phase: "awaiting-round-start", winnerId: null },
+        { prior: 196, phase: "game-over", winnerId: "p1" },
+      ])("records the survivors' round when the last active player leaves ($phase)", async ({ prior, phase, winnerId }) => {
+        const game = makeGame({ id: "g1", status: "active", captainId: "p1", gameType: "flip" });
+        const seats = ["p1", "p2", "p3", "p4"].map((id, seatOrder) =>
+          makePlayer({ id, gameId: game.id, seatOrder }),
+        );
+        const roundNumber = prior ? 5 : 1;
+        const before = buildFlipGameState({
+          players: seats,
+          hands: {
+            p1: flipCards(["7"]),
+            p2: flipCards(["8"]),
+            p3: flipCards(["9"]),
+            p4: flipCards(["10"]),
+          },
+          statuses: { p1: "frozen", p2: "frozen", p3: "frozen" },
+          totalScores: { p1: prior },
+          turnPlayerId: "p4",
+          roundNumber,
+          random: () => 0.5,
+        });
+        mockGamesDb.getGameById.mockResolvedValue(game);
+        mockPlayersDb.getPlayerById.mockResolvedValue(seats[3]!);
+        mockPlayersDb.getPlayersByGameId.mockResolvedValue(seats.slice(0, 3));
+        mockFlipGamesDb.getFlipGameState.mockResolvedValue(before);
+
+        await engine.leaveGame("g1", "p4");
+
+        expect(mockFlipGamesDb.saveFlipGameState).toHaveBeenCalledWith("g1", expect.objectContaining({
+          phase, winnerId,
+        }));
+        expect(mockFlipGamesDb.recordFlipRoundScores).toHaveBeenCalledTimes(1);
+        const [gameId, round, scores] = mockFlipGamesDb.recordFlipRoundScores.mock.calls[0]!;
+        expect([gameId, round]).toEqual(["g1", roundNumber]);
+        expect(scores.map((row) => [row.playerId, row.score, row.breakdown?.total])).toEqual([
+          ["p1", 7, 7], ["p2", 8, 8], ["p3", 9, 9],
+        ]);
+        expect(mockFlipGamesDb.deleteFlipRoundScoresByPlayer).toHaveBeenCalledWith("g1", "p4");
       });
 
       it("ends the game (room_closed) when the departure takes the room below the 3-player floor", async () => {
