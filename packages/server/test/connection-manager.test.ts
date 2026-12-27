@@ -98,9 +98,9 @@ describe("connection-manager", () => {
 
     broadcastToGame("cm-g6", { type: "test" }, "cm-p8");
 
-    expect(ws1.send).toHaveBeenCalledWith(JSON.stringify({ type: "test" }));
+    expect(ws1.send).toHaveBeenCalledWith(JSON.stringify({ type: "test" }), expect.any(Function));
     expect(ws2.send).not.toHaveBeenCalled(); // excluded
-    expect(ws3.send).toHaveBeenCalledWith(JSON.stringify({ type: "test" }));
+    expect(ws3.send).toHaveBeenCalledWith(JSON.stringify({ type: "test" }), expect.any(Function));
   });
 
   it("broadcastToGame sends to all when no exclusion", () => {
@@ -135,7 +135,7 @@ describe("connection-manager", () => {
 
     sendToPlayer("cm-g9", "cm-p14", { type: "direct" });
 
-    expect(ws1.send).toHaveBeenCalledWith(JSON.stringify({ type: "direct" }));
+    expect(ws1.send).toHaveBeenCalledWith(JSON.stringify({ type: "direct" }), expect.any(Function));
     expect(ws2.send).not.toHaveBeenCalled();
   });
 

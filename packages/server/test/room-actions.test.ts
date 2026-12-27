@@ -6,7 +6,7 @@ import * as players from "../src/db/players.js";
 import * as flip from "../src/db/flip-games.js";
 import * as wires from "../src/db/wires.js";
 import * as turns from "../src/db/turns.js";
-import { registerConnection, removeConnection, hasPendingLeave, cancelPendingLeave } from "../src/ws/connection-manager.js";
+import { registerConnection, removeConnection, hasPendingLeave, cancelPendingLeave, getGameSockets } from "../src/ws/connection-manager.js";
 import { handleMessage, handleDisconnect, DISCONNECT_GRACE_MS, FLIP_TURN_TIMEOUT_MS } from "../src/ws/message-handler.js";
 import { broadcastGameState } from "../src/ws/state-broadcaster.js";
 import { inRoomOrder } from "../src/ws/room-queue.js";
@@ -19,10 +19,19 @@ vi.mock("../src/db/players.js");
 vi.mock("../src/db/flip-games.js");
 vi.mock("../src/db/wires.js");
 vi.mock("../src/db/turns.js");
+vi.mock("../src/db/tokens.js");
+vi.mock("../src/db/candidates.js");
 
 const room = makeGame({ id: "g", status: "active", gameType: "flip", currentTurnPlayerId: "a" });
 const seats = ["a", "b", "c"].map((id, seatOrder) => makePlayer({ id, seatOrder, gameId: room.id }));
-const sockets = seats.map(() => ({ readyState: 1, send: vi.fn() }) as unknown as WebSocket);
+const sockets = seats.map(() => ({ readyState: 1, send: vi.fn(), terminate: vi.fn() }) as unknown as WebSocket);
+function delivered(seat: number) {
+  const mock = vi.mocked(sockets[seat].send).mock;
+  return mock.calls.flatMap(([data], i) => mock.results[i].type === "throw" ? [] : [JSON.parse(String(data))]);
+}
+function failSend(seat: number) {
+  vi.mocked(sockets[seat].send).mockImplementationOnce(() => { throw new Error("send failed"); });
+}
 const send = (seat: number, type: string, data = {}) =>
   handleMessage(sockets[seat], JSON.stringify({ type, ...data }));
 
@@ -222,6 +231,138 @@ describe("overlapping room operations", () => {
     expect(hasPendingLeave("b")).toBe(false);
   });
 
+  it.each(["explicit", "grace"])("recovers a committed %s Wire departure without deleting or announcing twice", async (cause) => {
+    const active = { ...room, gameType: "wire-game" as const };
+    const waiting = { ...active, status: "waiting" as const, currentTurnPlayerId: null };
+    vi.mocked(games.getGameById).mockResolvedValueOnce(active)
+      .mockRejectedValueOnce(new Error("post-commit read failed")).mockResolvedValue(waiting);
+    vi.mocked(players.getPlayerById).mockResolvedValueOnce(seats[1]).mockResolvedValue(null);
+    vi.mocked(players.getPlayersByGameId).mockResolvedValue([seats[0], seats[2]]);
+    vi.mocked(wires.getWiresByGameId).mockResolvedValue([]);
+    if (cause === "grace") {
+      handleDisconnect(sockets[1]);
+      await vi.advanceTimersByTimeAsync(DISCONNECT_GRACE_MS);
+    } else {
+      await send(1, "leave_game");
+    }
+    await vi.advanceTimersByTimeAsync(1_000);
+    const messages = delivered(0);
+    expect(messages.at(-1)).toMatchObject({ type: "game_state", game: waiting, wires: [] });
+    expect(messages.filter((m) => m.type === "player_left")).toEqual([
+      { type: "player_left", playerId: "b", playerName: seats[1].name, gameEnded: true },
+    ]);
+    expect(players.getPlayerById).toHaveBeenCalledTimes(1);
+    expect(players.deletePlayer).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("closes the room and notifies both survivors despite a failed first send", async () => {
+    vi.mocked(players.getPlayerById).mockResolvedValue(seats[1]);
+    vi.mocked(players.getPlayersByGameId).mockResolvedValue([seats[0], seats[2]]);
+    failSend(0);
+    await send(1, "leave_game");
+    expect(getGameSockets(room.id).size).toBe(0);
+    expect(delivered(2)).toEqual([expect.objectContaining({ type: "room_closed" })]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(delivered(0)).toEqual(delivered(2));
+    expect(delivered(2)).toHaveLength(1);
+    expect(games.deleteGame).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["automatic", "manual"])("delivers the final %s scores after a send failure without a live deadline", async (cause) => {
+    await broadcastGameState(room.id, room);
+    failSend(0);
+    if (cause === "automatic") await vi.advanceTimersByTimeAsync(FLIP_TURN_TIMEOUT_MS);
+    else await send(0, "flip_freeze");
+    expect(delivered(2).at(-1).flip.phase).toBe("awaiting-round-start");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(delivered(0).at(-1)).toMatchObject({
+      type: "game_state", flip: { lastRoundResult: { scores: { a: 4, b: 5, c: 6 } } },
+    });
+    expect(delivered(2)).toHaveLength(2);
+    expect(hasFlipTurnTimeout(room.id)).toBe(false);
+    expect(flip.recordFlipRoundScores).toHaveBeenCalledTimes(1);
+    expect(flip.saveFlipGameState).toHaveBeenCalledTimes(1);
+  });
+
+  it("recovers a manual round-end read without an automatic action or a client retry", async () => {
+    vi.mocked(flip.getFlipRoundScores).mockRejectedValueOnce(new Error("read failed"));
+    await send(0, "flip_freeze");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(delivered(0)).toEqual([expect.objectContaining({ type: "game_state" })]);
+    expect(delivered(1).at(-1).flip.lastRoundResult.scores).toEqual({ a: 4, b: 5, c: 6 });
+    expect(flip.recordFlipRoundScores).toHaveBeenCalledTimes(1);
+    expect(flip.saveFlipGameState).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a failed send ahead of the next update on that socket only", async () => {
+    failSend(0);
+    await send(0, "flip_hit");
+    await send(0, "flip_freeze");
+    expect(delivered(2)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(delivered(0).map((m) => m.flip.phase)).toEqual(["round-in-progress", "awaiting-round-start"]);
+    expect(delivered(0).at(-1).flip.lastRoundResult.scores.a).toBe(14);
+    expect(delivered(2)).toHaveLength(2);
+  });
+
+  it("cancels a failed refresh and the turn deadline on room closure", async () => {
+    await broadcastGameState(room.id, room);
+    vi.mocked(flip.getFlipRoundScores).mockRejectedValueOnce(new Error("read failed"));
+    await send(0, "flip_hit");
+    vi.mocked(players.getPlayerById).mockResolvedValue(seats[1]);
+    vi.mocked(players.getPlayersByGameId).mockResolvedValue([seats[0], seats[2]]);
+    await send(1, "leave_game");
+    expect(delivered(2).at(-1).type).toBe("room_closed");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("retries a live view only on the failed socket and keeps the new decision deadline", async () => {
+    state = { ...state, players: state.players.map((p) => p.id === "b" ? { ...p, status: "active" } : p) };
+    await broadcastGameState(room.id, room);
+    failSend(0);
+    await vi.advanceTimersByTimeAsync(FLIP_TURN_TIMEOUT_MS);
+    const view = delivered(1).at(-1).flip;
+    expect(view.turnPlayerId).toBe("b");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(delivered(0).at(-1).flip).toEqual(view);
+    expect(delivered(1)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(FLIP_TURN_TIMEOUT_MS - 1_000);
+    expect(flip.saveFlipGameState).toHaveBeenCalledTimes(2);
+    expect(flip.recordFlipRoundScores).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a queued frame when the socket is reassigned", async () => {
+    failSend(0);
+    await send(0, "flip_hit");
+    removeConnection(sockets[0]);
+    registerConnection(sockets[0], "other-seat", "other-room");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(delivered(0)).toEqual([]);
+  });
+
+  it.each(["backoff", "overflow"])("bounds recovery for a persistently failing socket (%s)", async (mode) => {
+    vi.mocked(sockets[0].send).mockImplementation(() => { throw new Error("broken"); });
+    await broadcastGameState(room.id, room);
+    if (mode === "overflow") {
+      for (let i = 0; i < 32; i++) await broadcastGameState(room.id, room);
+    }
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(sockets[0].terminate).toHaveBeenCalledTimes(1);
+    expect(sockets[0].send).toHaveBeenCalledTimes(mode === "overflow" ? 1 : 4);
+    expect(delivered(2)).toHaveLength(mode === "overflow" ? 33 : 1);
+  });
+
+  it("forces reconnect on an ambiguous asynchronous write error without replaying the move", async () => {
+    await send(0, "flip_freeze");
+    const complete = vi.mocked(sockets[0].send).mock.calls[0][1];
+    expect(complete).toBeTypeOf("function");
+    if (typeof complete === "function") complete(new Error("write failed"));
+    expect(sockets[0].terminate).toHaveBeenCalledTimes(1);
+    expect(flip.recordFlipRoundScores).toHaveBeenCalledTimes(1);
+    expect(delivered(1)).toHaveLength(1);
+  });
+
   it("ignores a late close after another socket took the seat", () => {
     const stale = { readyState: 2 } as WebSocket;
     removeConnection(sockets[1]);
@@ -248,7 +389,7 @@ describe("overlapping room operations", () => {
     });
     vi.mocked(wires.getWireById).mockResolvedValue(makeWire({ id: "w", playerId: "b", status: "revealed" }));
     await send(1, "respond_dual_cut", { accepted: false });
-    expect(sockets[1].send).toHaveBeenCalledWith(JSON.stringify({ type: "error", message: "Wire already cut or revealed" }));
+    expect(sockets[1].send).toHaveBeenCalledWith(JSON.stringify({ type: "error", message: "Wire already cut or revealed" }), expect.any(Function));
     expect(turns.createTurn).not.toHaveBeenCalled();
     expect(games.clearPendingDualCut).not.toHaveBeenCalled();
   });
@@ -271,7 +412,12 @@ describe("overlapping room operations", () => {
       return game;
     });
     const detect = () => send(0, "double_detector", { targetWireId: "w0", targetWireId2: "w1" });
+    failSend(0);
     await Promise.all([detect(), detect()]);
+    expect(delivered(1)[0].turn.result).toBeNull();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(delivered(0)[0].turn.result).toBe("success");
+    expect(delivered(1)).toHaveLength(1);
     expect(turns.createTurn).toHaveBeenCalledTimes(1);
     expect(game.currentTurnPlayerId).toBe("b");
   });

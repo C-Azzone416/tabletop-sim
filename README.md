@@ -12,6 +12,8 @@ scores with the move that ended it. If saving fails, the move can be retried.
 The current Flip client and automatic timer send the decision they saw, so
 a delayed click or timeout can't play a later turn. Older clients without
 a decision ID only get duplicate protection while their move is pending.
+If a room update fails after a move saves, the server retries the update
+without repeating the move. A broken connection still needs to reconnect.
 
 ## Layout
 

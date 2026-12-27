@@ -3,10 +3,10 @@ import type { ClientMessage, Game, GameId, LobbyConfigValue, ServerMessage, Turn
 import { DEV_SEAT_SWITCH_CLOSE_CODE, isAvailableGameId } from '@tabletop/shared';
 import * as engine from '../engine/game-engine.js';
 import * as gamesDb from '../db/games.js';
-import * as playersDb from '../db/players.js';
+import { sendFrame } from './socket-send.js';
 import * as connManager from './connection-manager.js';
 import { inRoomOrder, roomExpiry } from './room-queue.js';
-import { publishGameState, buildPlayerView } from './state-broadcaster.js';
+import { clearRoomTimers, publishGameState, buildPlayerView } from './state-broadcaster.js';
 import { executeFlipAction, type FlipActionKind } from './flip-actions.js';
 
 type ActionLogger = { info: (data: object, msg?: string) => void; debug: (data: object, msg?: string) => void };
@@ -353,7 +353,7 @@ async function handleCreateGame(socket: WebSocket, _playerName: string, gameType
   // a default. Never anything other than null here — nothing has run yet
   // that could have set one for a room that didn't exist a moment ago.
   const response: ServerMessage = { type: 'game_created', game, player, lobbyConfig: null };
-  socket.send(JSON.stringify(response));
+  sendFrame(socket, JSON.stringify(response));
 }
 
 /**
@@ -405,7 +405,7 @@ async function joinRoom(socket: WebSocket, joinCode: string): Promise<void> {
     players,
     lobbyConfig: connManager.getLobbyConfig(game.id),
   };
-  socket.send(JSON.stringify(response));
+  sendFrame(socket, JSON.stringify(response));
 
   // Notify others
   const notification: ServerMessage = { type: 'player_joined', player };
@@ -447,7 +447,7 @@ async function handleStartGame(socket: WebSocket, mission: number): Promise<void
   for (const [playerId, playerSocket] of gameSockets) {
     const playerWires = buildPlayerView(wires, playerId);
     const response: ServerMessage = { type: 'game_started', game, players, wires: playerWires, candidates };
-    playerSocket.send(JSON.stringify(response));
+    sendFrame(playerSocket, JSON.stringify(response));
   }
 }
 
@@ -473,9 +473,7 @@ async function handlePlaceInfoToken(socket: WebSocket, wireId: string): Promise<
   await engine.executePlaceInfoToken(info.gameId, info.playerId, wireId);
 
   // Broadcast full game state so all players see the new info token
-  const game = await gamesDb.getGameById(info.gameId);
-  if (!game) throw new Error('Game not found');
-  await publishGameState(info.gameId, game);
+  await publishGameState(info.gameId);
 }
 
 async function handleProposeDualCut(socket: WebSocket, targetWireId: string, guessedValue: string): Promise<void> {
@@ -499,7 +497,7 @@ async function handleProposeDualCut(socket: WebSocket, targetWireId: string, gue
 function sendTurnResult(gameId: string, turn: Turn, game: Game, updatedWires: Wire[]): void {
   for (const [playerId, playerSocket] of connManager.getGameSockets(gameId)) {
     const response: ServerMessage = { type: 'turn_result', turn, game, updatedWires: buildPlayerView(updatedWires, playerId) };
-    playerSocket.send(JSON.stringify(response));
+    sendFrame(playerSocket, JSON.stringify(response));
   }
 }
 
@@ -517,23 +515,9 @@ async function handleRespondDualCut(socket: WebSocket, accepted: boolean): Promi
 
   const result = await engine.executeRespondDualCut(info.gameId, info.playerId, accepted);
 
-  const players = await playersDb.getPlayersByGameId(info.gameId);
-
   if (result.phase === 'completing') {
-    // Correct guess — reveal wire to all, then prompt proposer to complete
     const { game, updatedWires } = result;
-
-    // Broadcast revealed wire with per-player views (revealed status visible to all)
-    const gameSockets = connManager.getGameSockets(info.gameId);
-    for (const [playerId, playerSocket] of gameSockets) {
-      const playerWireView = buildPlayerView(updatedWires, playerId);
-      // #329 — always null in practice here (the game is already active,
-      // so connection-manager's lobbyConfigs entry was cleared on start),
-      // but read via the same accessor as every other game_state
-      // construction rather than hardcoding null.
-      const stateMsg: ServerMessage = { type: 'game_state', game, players, wires: playerWireView, infoTokens: [], validationTokens: [], localPlayerId: playerId, candidates: [], lobbyConfig: connManager.getLobbyConfig(info.gameId) };
-      playerSocket.send(JSON.stringify(stateMsg));
-    }
+    // Send the complete board. The one revealed wire is not a rack snapshot.
     await publishGameState(info.gameId, game);
 
     // Notify the proposer to complete their half of the dual cut
@@ -552,10 +536,7 @@ async function handleRespondDualCut(socket: WebSocket, accepted: boolean): Promi
   const { turn, game, updatedWires } = result;
   sendTurnResult(info.gameId, turn, game, updatedWires);
 
-  const updatedGame = await gamesDb.getGameById(info.gameId);
-  if (updatedGame) {
-    await publishGameState(info.gameId, updatedGame);
-  }
+  await publishGameState(info.gameId, game);
 
   return announceGameOver(info.gameId, game, 'Wrong guess cost the last life!') ?? 'fail';
 }
@@ -568,10 +549,7 @@ async function handleCompleteDualCut(socket: WebSocket, ownWireId: string): Prom
 
   sendTurnResult(info.gameId, turn, game, updatedWires);
 
-  const updatedGame = await gamesDb.getGameById(info.gameId);
-  if (updatedGame) {
-    await publishGameState(info.gameId, updatedGame);
-  }
+  await publishGameState(info.gameId, game);
 
   return announceGameOver(info.gameId, game, 'Detonator reached skull!') ?? 'success';
 }
@@ -595,7 +573,7 @@ async function handleDoubleDetector(socket: WebSocket, targetWireId: string, tar
 
   // Only the requesting player sees the result detail
   const response: ServerMessage = { type: 'turn_result', turn, game, updatedWires: [] };
-  socket.send(JSON.stringify(response));
+  sendFrame(socket, JSON.stringify(response));
 
   // Others just see that a turn happened (with no wire details)
   connManager.broadcastToGame(info.gameId, { type: 'turn_result', turn: { ...turn, result: null }, game, updatedWires: [] }, info.playerId);
@@ -673,7 +651,7 @@ async function performLeave(gameId: string, playerId: string, socket?: WebSocket
       type: 'room_closed',
       reason: result.reason,
     };
-    connManager.broadcastToGame(gameId, notice);
+    clearRoomTimers(gameId);
     // #329 — the room no longer exists; nothing left to preview a config for.
     connManager.clearLobbyConfig(gameId);
 
@@ -683,7 +661,10 @@ async function performLeave(gameId: string, playerId: string, socket?: WebSocket
     // found" / "Player not found", both already safe) instead of quietly
     // operating on ghost state.
     for (const playerSocket of [...connManager.getGameSockets(gameId).values()]) {
+      // Drop queued frames for the former seat before sending the terminal
+      // notice. Its own retry survives removal of the room and its timers.
       connManager.removeConnection(playerSocket);
+      sendFrame(playerSocket, JSON.stringify(notice));
     }
     return;
   }
@@ -703,8 +684,7 @@ async function performLeave(gameId: string, playerId: string, socket?: WebSocket
   };
   connManager.broadcastToGame(gameId, notice);
 
-  const game = await gamesDb.getGameById(gameId);
-  if (game) await publishGameState(gameId, game);
+  await publishGameState(gameId);
 }
 
 // #446 — how long a disconnected player's seat is held before a WS close is
@@ -823,5 +803,5 @@ export function handleDisconnect(socket: WebSocket, closeCode?: number, log?: Ac
 
 function sendError(socket: WebSocket, message: string): void {
   const response: ServerMessage = { type: 'error', message };
-  socket.send(JSON.stringify(response));
+  sendFrame(socket, JSON.stringify(response));
 }

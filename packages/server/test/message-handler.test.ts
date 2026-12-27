@@ -63,6 +63,7 @@ vi.mock("../src/ws/connection-manager.js", () => ({
 
 vi.mock("../src/ws/state-broadcaster.js", () => ({
   publishGameState: vi.fn(),
+  clearRoomTimers: vi.fn(),
   buildPlayerView: vi.fn((wires) => wires),
 }));
 
@@ -812,7 +813,7 @@ describe("message-handler", () => {
       await handleMessage(ws, JSON.stringify({ type: "place_info_token", wireId: "w1" }));
 
       expect(mockEngine.executePlaceInfoToken).toHaveBeenCalledWith("g1", "p1", "w1");
-      expect(mockStateBroadcaster.publishGameState).toHaveBeenCalledWith("g1", game);
+      expect(mockStateBroadcaster.publishGameState).toHaveBeenCalledWith("g1");
     });
 
     it("surfaces the #191 non-blue-wire rejection reason to the client, not a generic Internal error", async () => {
@@ -935,10 +936,9 @@ describe("message-handler", () => {
 
       await handleMessage(ws, JSON.stringify({ type: "leave_game" }));
 
-      expect(mockConnManager.broadcastToGame).toHaveBeenCalledWith(
-        "g1",
-        expect.objectContaining({ type: "room_closed" }),
-      );
+      expect(lastSent(remaining1)).toEqual({ type: "room_closed", reason: "The host left. The room has been closed." });
+      expect(lastSent(remaining2)).toEqual(lastSent(remaining1));
+      expect(mockStateBroadcaster.clearRoomTimers).toHaveBeenCalledWith("g1");
       expect(mockConnManager.removeConnection).toHaveBeenCalledWith(remaining1);
       expect(mockConnManager.removeConnection).toHaveBeenCalledWith(remaining2);
       // No game_state push for a torn-down room.
@@ -970,7 +970,7 @@ describe("message-handler", () => {
         playerName: "Bob",
         gameEnded: false,
       });
-      expect(mockStateBroadcaster.publishGameState).toHaveBeenCalledWith("g1", game);
+      expect(mockStateBroadcaster.publishGameState).toHaveBeenCalledWith("g1");
     });
 
     // #432 — a non-host mid-game leave that a per-game dispatch point (Wire
@@ -1003,7 +1003,7 @@ describe("message-handler", () => {
       // The reset-to-waiting game_state still follows — remaining clients'
       // Lobby view (once #454 lands) comes from this broadcast, same path
       // as any other game_state push, not a separate mechanism.
-      expect(mockStateBroadcaster.publishGameState).toHaveBeenCalledWith("g1", resetGame);
+      expect(mockStateBroadcaster.publishGameState).toHaveBeenCalledWith("g1");
     });
   });
 
@@ -1298,16 +1298,15 @@ describe("message-handler", () => {
       const ws = mockSocket();
       mockConnManager.getConnectionInfo.mockReturnValue({ playerId: "host", gameId: "g1", socket: ws });
       mockEngine.leaveGame.mockResolvedValue({ outcome: "room_closed", reason: "The host left. The room has been closed." });
-      mockConnManager.getGameSockets.mockReturnValue(new Map());
+      const guest = mockSocket();
+      mockConnManager.getGameSockets.mockReturnValue(new Map([["p2", guest]]));
 
       handleDisconnect(ws);
       await firedCallback()();
 
       expect(mockEngine.leaveGame).toHaveBeenCalledWith("g1", "host");
-      expect(mockConnManager.broadcastToGame).toHaveBeenCalledWith(
-        "g1",
-        expect.objectContaining({ type: "room_closed" }),
-      );
+      expect(lastSent(guest)).toEqual({ type: "room_closed", reason: "The host left. The room has been closed." });
+      expect(mockConnManager.removeConnection).toHaveBeenCalledWith(guest);
     });
 
     it("a non-host's grace window elapsing (no reconnect) produces the identical player_left outcome as leave_game", async () => {
@@ -1358,7 +1357,7 @@ describe("message-handler", () => {
         playerName: "Bob",
         gameEnded: true,
       });
-      expect(mockStateBroadcaster.publishGameState).toHaveBeenCalledWith("g1", resetGame);
+      expect(mockStateBroadcaster.publishGameState).toHaveBeenCalledWith("g1");
     });
 
     it("never throws even if the engine call fails once the window elapses — the socket is already closing", async () => {

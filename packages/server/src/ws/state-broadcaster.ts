@@ -20,7 +20,6 @@ function armFlipTimeout(gameId: string, state: FlipGameState, delayMs: number): 
   const actor = state.turnPlayerId;
   if (!action || !actor) return;
   const decisionId = flipDecisionId(state);
-  let resolved = false;
   const fire = roomExpiry(gameId, async () => {
     if (!isTimedDecision(gameId, decisionId)) return;
     const game = await gamesDb.getGameById(gameId);
@@ -28,12 +27,9 @@ function armFlipTimeout(gameId: string, state: FlipGameState, delayMs: number): 
       clearTurnDeadline(gameId);
       return;
     }
-    if (!resolved) {
-      // The transaction checks the persisted decision too. If it changed,
-      // just republish. A failed read after commit must never replay the move.
-      await executeFlipAction(gameId, actor, { ...action, decisionId });
-      resolved = true;
-    }
+    // The transaction checks the persisted decision too. Publication
+    // handles its own retries, even when no live decision remains.
+    await executeFlipAction(gameId, actor, { ...action, decisionId });
     await publishGameState(gameId, game);
   }, (retryMs, retry) => {
     console.error('[flip] failed to process expired decision', { gameId });
@@ -171,11 +167,44 @@ export function broadcastGameState(gameId: string, game: Game): Promise<void> {
   return inRoomOrder(gameId, () => publishGameState(gameId, game));
 }
 
-// For callers already in the room queue. Project only committed state.
-export async function publishGameState(
-  gameId: string,
-  game: Game,
-): Promise<void> {
+// A failed projection happens AFTER commit. Retry the reads only, even for
+// a closed round or departed seat. One fresh snapshot supersedes all pending
+// refreshes for this room. Never retain a previous game's snapshot for retry.
+const refreshes = new Map<string, ReturnType<typeof setTimeout>>();
+
+function cancelRefresh(gameId: string): void {
+  clearTimeout(refreshes.get(gameId));
+  refreshes.delete(gameId);
+}
+
+export function clearRoomTimers(gameId: string): void {
+  cancelRefresh(gameId);
+  cancelFlipTurnTimeout(gameId);
+  clearTurnDeadline(gameId);
+}
+
+// Call inside the room queue. Omit the game to reload it after a mutation.
+export async function publishGameState(gameId: string, game?: Game, delay = 1_000): Promise<void> {
+  try {
+    const current = game ?? await gamesDb.getGameById(gameId);
+    if (!current) return clearRoomTimers(gameId);
+    await projectGameState(gameId, current);
+    cancelRefresh(gameId);
+  } catch {
+    if (refreshes.has(gameId)) return;
+    console.error('[ws] retrying room update', { gameId });
+    const timer = setTimeout(() => {
+      void inRoomOrder(gameId, async () => {
+        if (refreshes.get(gameId) !== timer) return;
+        refreshes.delete(gameId);
+        await publishGameState(gameId, undefined, Math.min(delay * 2, 30_000));
+      });
+    }, delay);
+    refreshes.set(gameId, timer);
+  }
+}
+
+async function projectGameState(gameId: string, game: Game): Promise<void> {
   // #382 — branch BEFORE any wire-game DB call. This used to run
   // getWiresByGameId unconditionally, so a Flip game received a state message
   // full of wire-shaped emptiness and the client sat on the lobby screen

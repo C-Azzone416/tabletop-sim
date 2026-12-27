@@ -1,4 +1,5 @@
 import type { WebSocket } from 'ws';
+import { discardFrames, sendFrame } from './socket-send.js';
 import type { AuthenticatedUser } from './auth.js';
 import type { LobbyConfigValue } from '@tabletop/shared';
 
@@ -77,6 +78,7 @@ export function getAuthenticatedUser(socket: WebSocket): AuthenticatedUser | und
 }
 
 export function registerConnection(socket: WebSocket, playerId: string, gameId: string): void {
+  discardFrames(socket);
   connections.set(socket, { playerId, gameId, socket });
 
   if (!gameConnections.has(gameId)) {
@@ -104,6 +106,7 @@ export function registerConnection(socket: WebSocket, playerId: string, gameId: 
     // player — wrong, since they're still connected, just on the socket
     // we're registering right now. With no entry left for this stale
     // socket, that handler's `getConnectionInfo` finds nothing and no-ops.
+    discardFrames(stale);
     connections.delete(stale);
     authenticatedUsers.delete(stale);
     stale.close(1000, 'Superseded by a newer connection for this player');
@@ -113,6 +116,7 @@ export function registerConnection(socket: WebSocket, playerId: string, gameId: 
 }
 
 export function removeConnection(socket: WebSocket): void {
+  discardFrames(socket);
   const info = connections.get(socket);
   if (info) {
     const gameMap = gameConnections.get(info.gameId);
@@ -149,9 +153,7 @@ export function sendToPlayer(gameId: string, playerId: string, message: unknown)
   const gameMap = gameConnections.get(gameId);
   if (!gameMap) return;
   const socket = gameMap.get(playerId);
-  if (socket && socket.readyState === 1) {
-    socket.send(JSON.stringify(message));
-  }
+  if (socket) sendFrame(socket, JSON.stringify(message));
 }
 
 export function broadcastToGame(gameId: string, message: unknown, excludePlayerId?: string): void {
@@ -159,8 +161,6 @@ export function broadcastToGame(gameId: string, message: unknown, excludePlayerI
   if (!gameMap) return;
   const data = JSON.stringify(message);
   for (const [playerId, socket] of gameMap) {
-    if (playerId !== excludePlayerId && socket.readyState === 1) {
-      socket.send(data);
-    }
+    if (playerId !== excludePlayerId) sendFrame(socket, data);
   }
 }
