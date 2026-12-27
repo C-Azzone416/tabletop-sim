@@ -2,6 +2,7 @@
 
 A browser-based multiplayer tabletop game platform. The playable games are a
 co-operative wire-cutting game and Flip, a press-your-luck card game.
+Both support three to five players. The host can resize the room in the lobby.
 
 ## Layout
 
@@ -37,6 +38,8 @@ The server applies pending migrations when it boots.
 npm test        # unit tests in every workspace
 npm run lint
 ```
+
+Gitleaks checks pull requests to both `develop` and `main` for exposed secrets.
 
 Server tests that need a real Postgres (`MIGRATION_TEST_DATABASE_URL` must name its port), and
 the Playwright end-to-end suite, are described in [docs/local-dev.md](docs/local-dev.md).
