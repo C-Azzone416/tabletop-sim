@@ -3,6 +3,7 @@ import { buildFlipGameState, flipCards } from "@tabletop/game-flip";
 import { makeGame, makePlayer, makeWire, makeTurn, resetIds } from "./fixtures.js";
 
 // Mock all DB modules
+vi.mock("../src/db/client.js", () => ({ gameAction: (fn: unknown) => fn }));
 vi.mock("../src/db/games.js", () => ({
   createGame: vi.fn(),
   getGameById: vi.fn(),

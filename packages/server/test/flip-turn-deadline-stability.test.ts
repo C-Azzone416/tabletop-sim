@@ -18,6 +18,7 @@ import { makeGame, makePlayer, resetIds } from "./fixtures.js";
 // deadline-stability guarantee is exercised, not just asserted piecewise —
 // same reasoning as flip-turn-timeout-integration.test.ts.
 
+vi.mock("../src/db/client.js", () => ({ gameAction: (fn: unknown) => fn }));
 vi.mock("../src/db/wires.js", () => ({ getWiresByGameId: vi.fn() }));
 vi.mock("../src/db/tokens.js", () => ({
   getInfoTokensByGameId: vi.fn(),

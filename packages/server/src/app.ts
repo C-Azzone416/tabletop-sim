@@ -7,12 +7,29 @@ import * as gamesDb from './db/games.js';
 import * as playersDb from './db/players.js';
 import * as profilesDb from './db/profiles.js';
 import * as outcomesDb from './db/outcomes.js';
-import { handleMessage, handleDisconnect } from './ws/message-handler.js';
-import { setAuthenticatedUser, registerConnection, cancelPendingLeave, broadcastToGame } from './ws/connection-manager.js';
+import { handleMessage, handleDisconnect, withTimeout } from './ws/message-handler.js';
+import {
+  beginReconnect, getAuthenticatedUser, setAuthenticatedUser, registerConnection,
+  hasPendingLeave, cancelPendingLeave, broadcastToGame,
+} from './ws/connection-manager.js';
 import { authenticateUpgrade, authenticateProfile } from './ws/auth.js';
-import { broadcastGameState } from './ws/state-broadcaster.js';
+import { publishGameState } from './ws/state-broadcaster.js';
+import { inRoomOrder } from './ws/room-queue.js';
 import { TRUST_PROXY_ONE_HOP } from './trust-proxy.js';
 import { registerDevRoutes } from './dev/routes.js';
+
+// Retry only reads. Keep buffered commands out of the room until the seat
+// is verified. Persistent failure reaches the upgrade handler's retryable close.
+async function reconnectRead<T>(current: () => boolean, read: () => Promise<T>): Promise<T | undefined> {
+  for (let attempt = 0; current(); attempt++) {
+    try {
+      return await withTimeout(read(), 'reconnect');
+    } catch (err) {
+      if (attempt >= 2) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 100 * 2 ** attempt));
+    }
+  }
+}
 
 // #252 — pre-launch access gate. Two independent mechanisms, per Caroline's
 // requirement: a shared secret alone would still let anyone holding it mint
@@ -326,8 +343,7 @@ export async function buildApp() {
     // #431/#446 — a disconnect arms a deferred leave rather than performing
     // one immediately (see handleDisconnect's doc comment): this session's
     // own reconnects (a reload, a seat switch) must not read as leaving.
-    // The reconnect branch below cancels the timer the instant it
-    // identifies the same player reconnecting.
+    // Reconnect and grace expiry take their place in the same room queue.
     socket.on('close', (code: number) => {
       handleDisconnect(socket, code, app.log);
     });
@@ -345,46 +361,51 @@ export async function buildApp() {
         return;
       }
 
+      if (socket.readyState !== 1) return;
       setAuthenticatedUser(socket, user);
-
-      // Reconnect: re-register socket if this profile has an active player in a game
+      const attempt = beginReconnect(user.profileId);
+      socket.once('close', attempt.finish);
+      socket.once('error', attempt.finish);
+      const current = () => attempt.current() && socket.readyState === 1 && getAuthenticatedUser(socket) === user;
       try {
-        const player = await playersDb.getActivePlayerByProfileId(user.profileId);
-        if (player) {
-          // #446 — first thing, before anything else: this player still has
-          // a row, so any disconnect grace timer armed for them was this
-          // exact reconnect, not a departure. Cancelling here (rather than
-          // after registerConnection/broadcast) closes the gap where a
-          // slow-to-cancel timer could still fire mid-reconnect and delete
-          // the room out from under it.
-          //
-          // #448 — the return value says whether a timer WAS actually
-          // pending: only then did remaining clients ever see a
-          // player_reconnecting notice to clear, so only then is a
-          // player_reconnected worth sending. A brand-new connection (no
-          // prior disconnect, e.g. this player's very first join) has
-          // nothing to clear and would just be broadcast noise.
-          const wasPending = cancelPendingLeave(player.id);
-          const game = await gamesDb.getGameById(player.gameId);
-          if (game) {
+        const player = await reconnectRead(current, () => playersDb.getActivePlayerByProfileId(user.profileId));
+        if (player && current()) {
+          const reconnecting = hasPendingLeave(player.id);
+          await inRoomOrder(player.gameId, async () => {
+            // A queued leave may have committed while the upgrade was waiting.
+            const game = await reconnectRead(current, async () => {
+              const fresh = await gamesDb.getGameById(player.gameId);
+              if (!fresh) return null;
+              const seated = await playersDb.getPlayerById(player.id);
+              return seated?.gameId === fresh.id ? fresh : null;
+            });
+            if (!game || !current()) return;
+            const wasPending = cancelPendingLeave(player.id);
             registerConnection(socket, player.id, game.id);
             app.log.info({ gameId: game.id, playerId: player.id }, '[WS /ws] player reconnected');
-            if (wasPending) {
+            if (wasPending || reconnecting) {
               const reconnectedNotice: ServerMessage = { type: 'player_reconnected', playerId: player.id };
               broadcastToGame(game.id, reconnectedNotice);
             }
-            await broadcastGameState(game.id, game);
-          }
+            await publishGameState(game.id, game);
+          });
         }
-      } catch (err) {
-        app.log.error({ err }, '[WS /ws] reconnect lookup error');
+        if (!current()) {
+          if (socket.readyState === 1) socket.close(1000, 'Superseded connection');
+          return;
+        }
+      } finally {
+        socket.off('close', attempt.finish);
+        socket.off('error', attempt.finish);
+        attempt.finish();
       }
 
       // Auth and reconnect complete — replay buffered messages in order
-      authComplete = true;
       for (const buffered of pendingMessages) {
         await handleMessage(socket, buffered.toString(), app.log);
       }
+      pendingMessages.length = 0;
+      authComplete = true;
     } catch (err) {
       app.log.error({ err }, '[WS /ws] upgrade error');
       socket.close(4000, 'Internal error');

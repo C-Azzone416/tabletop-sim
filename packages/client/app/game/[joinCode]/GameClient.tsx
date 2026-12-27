@@ -24,21 +24,7 @@ import { highestUnlockedMission } from "../../lib/missionUnlocks";
 import { readRoomGameType } from "../../lib/roomGameType";
 import { apiHeaders } from "../../lib/serverApi";
 import { actingPlayerId } from "../../components/flip/actingSeat";
-import { DEV_SEAT_SWITCH_CLOSE_CODE, RECONNECT_INDICATOR_DELAY_MS, type ClientMessage } from "@tabletop/shared";
-
-/**
- * Flip's client->server actions (#383/#387). Cast rather than typed through
- * `ClientMessage` directly: #389 (server dispatch, deep-dingo) owns adding
- * these five variants to @tabletop/shared's ClientMessage union, including
- * `flip_start_round` which #389 doesn't have yet either — flagged on
- * control. Collapses to a plain `send` call once that merges.
- */
-type FlipClientMessage =
-  | { type: "flip_start_round" }
-  | { type: "flip_hit" }
-  | { type: "flip_freeze" }
-  | { type: "flip_choose_freeze_target"; targetPlayerId: string }
-  | { type: "flip_choose_flip3_target"; targetPlayerId: string };
+import { DEV_SEAT_SWITCH_CLOSE_CODE, RECONNECT_INDICATOR_DELAY_MS, type FlipClientMessage } from "@tabletop/shared";
 
 export interface DevSeatOption {
   name: string;
@@ -69,7 +55,8 @@ export function GameClient({
     activeSeat.profileId,
     activeSeat.name,
   );
-  const sendFlipMessage = (message: FlipClientMessage) => send(message as unknown as ClientMessage);
+  const sendFlipMessage = (message: FlipClientMessage) =>
+    send({ ...message, decisionId: state.flip?.decisionId });
 
   // #451/#430 — the lobby's only exit. A leaving client is deregistered
   // server-side before player_left/room_closed broadcast, so it never

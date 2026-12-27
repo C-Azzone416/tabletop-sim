@@ -7,6 +7,14 @@ If a player leaves Flip and ends a round, the remaining players keep their
 round scores and breakdowns as long as the room stays open. Flip warns you
 if leaving would close the room for everyone.
 
+Both games process moves in order within each room. Flip saves each round's
+scores with the move that ended it. If saving fails, the move can be retried.
+The current Flip client and automatic timer send the decision they saw, so
+a delayed click or timeout can't play a later turn. Older clients without
+a decision ID only get duplicate protection while their move is pending.
+If a room update fails after a move saves, the server retries the update
+without repeating the move. A broken connection still needs to reconnect.
+
 ## Layout
 
 | Path | What it is |

@@ -24,6 +24,8 @@ import {
   startRound,
   type FlipGameState,
 } from '@tabletop/game-flip';
+import { randomUUID } from 'node:crypto';
+import { gameAction } from '../db/client.js';
 import * as flipGamesDb from '../db/flip-games.js';
 import { saveFlipTransition } from '../engine/flip-persistence.js';
 
@@ -138,20 +140,27 @@ export function flipTimeoutAction(state: FlipGameState): FlipActionKind | null {
     : { kind: 'choose-flip3-target', targetPlayerId: flipperId };
 }
 
-/**
- * Loads, authorizes, applies and persists. The caller broadcasts — this
- * returns nothing, because every client learns the outcome the same way, from
- * the #382 `game_state` broadcast, rather than from a bespoke reply.
- */
-export async function executeFlipAction(
+// Old and seeded rooms have no nonce yet. Use the public decision fields
+// there, including the draw that distinguishes nested Flip 3 prompts.
+// A new action gets a new nonce even if the same player can Hit again.
+export function flipDecisionId(state: FlipGameState & { decisionId?: string }): string {
+  return [
+    state.roundNumber, state.phase, state.turnPlayerId ?? state.dealerIndex,
+    state.pendingAction?.kind, state.decisionId ?? state.resolutionLog.at(-1)?.card.id,
+  ].join(':');
+}
+
+export const executeFlipAction = gameAction(async (
   gameId: string,
   connectionPlayerId: string,
-  action: FlipActionKind,
-): Promise<void> {
+  action: FlipActionKind & { decisionId?: string },
+): Promise<boolean> => {
   const stored = await flipGamesDb.getFlipGameState(gameId);
   if (!stored) throw new Error('This game has no Flip state');
 
   const before = stored as FlipGameState;
-  const next = applyFlipAction(before, connectionPlayerId, action);
+  if (action.decisionId !== undefined && action.decisionId !== flipDecisionId(before)) return false;
+  const next = { ...applyFlipAction(before, connectionPlayerId, action), decisionId: randomUUID() };
   await saveFlipTransition(gameId, before, next);
-}
+  return true;
+});

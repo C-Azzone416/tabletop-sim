@@ -1,6 +1,7 @@
 import { randomInt } from 'node:crypto';
 import { MISSION_CONFIGS, WIRE_MASTER_SET, getGameById } from '@tabletop/shared';
 import type { Game, GameId, Player, Wire, Turn, WireColor, MissionOutcome, WireCandidate } from '@tabletop/shared';
+import { gameAction } from '../db/client.js';
 import * as gamesDb from '../db/games.js';
 import * as playersDb from '../db/players.js';
 import * as wiresDb from '../db/wires.js';
@@ -80,13 +81,13 @@ function generateJoinCode(): string {
   return code;
 }
 
-export async function createGame(
+export const createGame = gameAction(async (
   playerName: string,
   gameType: GameId,
   maxPlayers: number,
   profileId?: string,
   createdVia: gamesDb.GameCreatedVia = 'lobby',
-): Promise<{ game: Game; player: Player }> {
+): Promise<{ game: Game; player: Player }> => {
   // #437 — the actual security gate: message-handler's shape check only
   // confirms maxPlayers looks like a number before it gets here, and the dev
   // seed's own parsing has already validated its callers' input too, but
@@ -103,9 +104,9 @@ export async function createGame(
   const player = await playersDb.createPlayer(game.id, playerName, 0, profileId);
   const updatedGame = await gamesDb.updateGameCaptain(game.id, player.id);
   return { game: updatedGame, player };
-}
+}, 'create');
 
-export async function joinGame(joinCode: string, playerName: string, profileId?: string): Promise<{ game: Game; player: Player; players: Player[] }> {
+export const joinGame = gameAction(async (joinCode: string, playerName: string, profileId?: string): Promise<{ game: Game; player: Player; players: Player[] }> => {
   const game = await gamesDb.getGameByJoinCode(joinCode);
   if (!game) throw new Error('Game not found');
   if (game.status !== 'waiting') throw new Error('Game already started');
@@ -123,7 +124,7 @@ export async function joinGame(joinCode: string, playerName: string, profileId?:
   const player = await playersDb.createPlayer(game.id, playerName, existingPlayers.length, profileId);
   const players = await playersDb.getPlayersByGameId(game.id);
   return { game, player, players };
-}
+}, 'join_code');
 
 /**
  * #438 — the host resizing the room's player count from the lobby, before
@@ -158,7 +159,7 @@ export async function joinGame(joinCode: string, playerName: string, profileId?:
  * the same one #445 hardened to query the roster fresh rather than trust
  * a caller-held snapshot.
  */
-export async function updatePlayerCount(gameId: string, requestingPlayerId: string, maxPlayers: number): Promise<{ game: Game }> {
+export const updatePlayerCount = gameAction(async (gameId: string, requestingPlayerId: string, maxPlayers: number): Promise<{ game: Game }> => {
   const game = await gamesDb.getGameById(gameId);
   if (!game) throw new Error('Game not found');
   if (game.captainId !== requestingPlayerId) throw new Error('Only the host can change the player count');
@@ -192,7 +193,7 @@ export async function updatePlayerCount(gameId: string, requestingPlayerId: stri
 
   const updatedGame = await gamesDb.updateMaxPlayers(gameId, maxPlayers);
   return { game: updatedGame };
-}
+});
 
 /**
  * #329 — validates a captain's lobby-config update. Deliberately does not
@@ -223,10 +224,10 @@ export async function assertCanUpdateLobbyConfig(gameId: string, requestingPlaye
  * `flip_start_round` action. That keeps one path for dealing a round rather
  * than a second one here.
  */
-export async function startFlipRoom(
+export const startFlipRoom = gameAction(async (
   gameId: string,
   requestingPlayerId: string,
-): Promise<{ game: Game; players: Player[] }> {
+): Promise<{ game: Game; players: Player[] }> => {
   const game = await gamesDb.getGameById(gameId);
   if (!game) throw new Error('Game not found');
   if (game.gameType !== 'flip') throw new Error('Not a Flip game');
@@ -254,7 +255,7 @@ export async function startFlipRoom(
 
   const updatedGame = await gamesDb.updateGameStatus(gameId, 'active');
   return { game: updatedGame, players };
-}
+});
 
 export type LeaveGameResult =
   | { outcome: 'noop' }
@@ -358,7 +359,7 @@ async function dispatchNonHostMidGameLeave(
 // Tolerates a game or player that's already gone (double leave_game, or a
 // leave racing a concurrent room close) by returning 'noop' rather than
 // throwing — the caller has nothing left to broadcast either way.
-export async function leaveGame(gameId: string, playerId: string): Promise<LeaveGameResult> {
+export const leaveGame = gameAction(async (gameId: string, playerId: string): Promise<LeaveGameResult> => {
   const game = await gamesDb.getGameById(gameId);
   if (!game) return { outcome: 'noop' };
 
@@ -389,7 +390,7 @@ export async function leaveGame(gameId: string, playerId: string): Promise<Leave
   }
 
   return { outcome: 'left', leftPlayer: player, players, gameEnded };
-}
+});
 
 // Stores the mission, deals it and persists the dealt wires.
 async function dealMission(
@@ -426,7 +427,7 @@ async function enterSetup(gameId: string, captainId: string, detonatorMax: numbe
   return gamesDb.updateDetonatorMax(gameId, detonatorMax);
 }
 
-export async function startGame(gameId: string, requestingPlayerId: string, mission: number = 1): Promise<{ game: Game; players: Player[]; wires: Wire[]; candidates: WireCandidate[] }> {
+export const startGame = gameAction(async (gameId: string, requestingPlayerId: string, mission: number = 1): Promise<{ game: Game; players: Player[]; wires: Wire[]; candidates: WireCandidate[] }> => {
   const game = await gamesDb.getGameById(gameId);
   if (!game) throw new Error('Game not found');
   if (game.status !== 'waiting') throw new Error('Game already started');
@@ -449,7 +450,7 @@ export async function startGame(gameId: string, requestingPlayerId: string, miss
   const updatedGame = await enterSetup(gameId, game.captainId!, detonatorMax);
 
   return { game: updatedGame, players, wires, candidates };
-}
+});
 
 // #157 — "continue playing" after a win or loss: the same game row (same id,
 // same joinCode, same seated players) is reused for the next mission rather
@@ -457,11 +458,11 @@ export async function startGame(gameId: string, requestingPlayerId: string, miss
 // same-game-row transition, hard-delete the prior mission's wires/tokens/
 // turns (round-scoped history is a deliberate future follow-up, #163), next-
 // mission-up default clamped/validated by the caller via `mission`.
-export async function executeNextMission(
+export const executeNextMission = gameAction(async (
   gameId: string,
   requestingPlayerId: string,
   mission: number,
-): Promise<{ game: Game; players: Player[]; wires: Wire[]; candidates: WireCandidate[] }> {
+): Promise<{ game: Game; players: Player[]; wires: Wire[]; candidates: WireCandidate[] }> => {
   const game = await gamesDb.getGameById(gameId);
   if (!game) throw new Error('Game not found');
   if (game.status !== 'won' && game.status !== 'lost') throw new Error('Game is not in a won or lost state');
@@ -492,7 +493,7 @@ export async function executeNextMission(
   const updatedGame = await enterSetup(gameId, game.captainId!, detonatorMax);
 
   return { game: updatedGame, players, wires, candidates };
-}
+});
 
 // Turn-ordered opening placement: captain places first (set as currentTurnPlayerId
 // by startGame), then clockwise. Placing a token is the per-player "ready" action
@@ -500,11 +501,11 @@ export async function executeNextMission(
 // this same call transitions the game to 'active' and advances the turn onto
 // whoever's real first mission turn is, via the same advanceTurn used for
 // ordinary gameplay turns.
-export async function executePlaceInfoToken(
+export const executePlaceInfoToken = gameAction(async (
   gameId: string,
   playerId: string,
   wireId: string,
-): Promise<{ infoToken: import('@tabletop/shared').InfoToken }> {
+): Promise<{ infoToken: import('@tabletop/shared').InfoToken }> => {
   const game = await gamesDb.getGameById(gameId);
   if (!game) throw new Error('Game not found');
   if (game.status !== 'setup') throw new Error('Game is not in setup phase');
@@ -522,11 +523,9 @@ export async function executePlaceInfoToken(
   // about and must NOT be constrained here.
   if (wire.color !== 'blue') throw new Error('Opening info token must be placed on a blue wire');
 
-  const [allWires, existingTokens, players] = await Promise.all([
-    wiresDb.getWiresByGameId(gameId),
-    tokensDb.getInfoTokensByGameId(gameId),
-    playersDb.getPlayersByGameId(gameId),
-  ]);
+  const allWires = await wiresDb.getWiresByGameId(gameId);
+  const existingTokens = await tokensDb.getInfoTokensByGameId(gameId);
+  const players = await playersDb.getPlayersByGameId(gameId);
   const wireOwner = new Map(allWires.map(w => [w.id, w.playerId]));
   const alreadyPlaced = existingTokens.some(t => wireOwner.get(t.wireId) === playerId);
   if (alreadyPlaced) throw new Error('Info token already placed');
@@ -546,9 +545,9 @@ export async function executePlaceInfoToken(
   }
 
   return { infoToken };
-}
+});
 
-export async function completeSetup(gameId: string): Promise<Game> {
+export const completeSetup = gameAction(async (gameId: string): Promise<Game> => {
   const game = await gamesDb.getGameById(gameId);
   if (!game) throw new Error('Game not found');
   if (game.status !== 'setup') throw new Error('Game is not in setup phase');
@@ -560,16 +559,15 @@ export async function completeSetup(gameId: string): Promise<Game> {
 
   await gamesDb.updateCurrentTurn(gameId, captain.id);
   return await gamesDb.updateGameStatus(gameId, 'active');
-}
+});
 
-export async function executeProposeDualCut(
+export const executeProposeDualCut = gameAction(async (
   gameId: string,
   playerId: string,
   targetWireId: string,
   guessedValue: string,
-): Promise<{ game: Game; wire: Wire; targetPlayer: Player }> {
-  const game = await validateTurn(gameId, playerId);
-  if (game.pendingDualCutWireId) throw new Error('Dual cut already pending');
+): Promise<{ game: Game; wire: Wire; targetPlayer: Player }> => {
+  await validateTurn(gameId, playerId);
 
   const wire = await wiresDb.getWireById(targetWireId);
   if (!wire) throw new Error('Wire not found');
@@ -594,17 +592,17 @@ export async function executeProposeDualCut(
 
   const updatedGame = await gamesDb.setPendingDualCut(gameId, playerId, targetWireId, guessedValue);
   return { game: updatedGame, wire, targetPlayer };
-}
+});
 
 type RespondDualCutResult =
   | { phase: 'completing'; game: Game; updatedWires: Wire[] }
   | { phase: 'fail' | 'game_over'; turn: Turn; game: Game; updatedWires: Wire[] };
 
-export async function executeRespondDualCut(
+export const executeRespondDualCut = gameAction(async (
   gameId: string,
   playerId: string,
   accepted: boolean,
-): Promise<RespondDualCutResult> {
+): Promise<RespondDualCutResult> => {
   const game = await gamesDb.getGameById(gameId);
   if (!game) throw new Error('Game not found');
   if (game.status !== 'active') throw new Error('Game is not active');
@@ -613,6 +611,7 @@ export async function executeRespondDualCut(
   const wire = await wiresDb.getWireById(game.pendingDualCutWireId);
   if (!wire) throw new Error('Wire not found');
   if (wire.playerId !== playerId) throw new Error('Not your wire to respond to');
+  if (wire.status !== 'hidden') throw new Error('Wire already cut or revealed');
 
   const proposerId = game.pendingDualCutProposerId;
 
@@ -672,13 +671,13 @@ export async function executeRespondDualCut(
 
   updatedGame = await advanceTurn(gameId);
   return { phase: 'fail', turn: { ...turn, result: 'fail' }, game: updatedGame, updatedWires: [] };
-}
+});
 
-export async function executeCompleteDualCut(
+export const executeCompleteDualCut = gameAction(async (
   gameId: string,
   playerId: string,
   ownWireId: string,
-): Promise<{ turn: Turn; game: Game; updatedWires: Wire[] }> {
+): Promise<{ turn: Turn; game: Game; updatedWires: Wire[] }> => {
   const game = await gamesDb.getGameById(gameId);
   if (!game) throw new Error('Game not found');
   if (game.status !== 'active') throw new Error('Game is not active');
@@ -742,13 +741,13 @@ export async function executeCompleteDualCut(
   }
 
   return { turn: { ...turn, result: 'success' }, game: updatedGame, updatedWires };
-}
+});
 
-export async function executeSoloCut(
+export const executeSoloCut = gameAction(async (
   gameId: string,
   playerId: string,
   wireValue: string,
-): Promise<{ turn: Turn; game: Game; updatedWires: Wire[] }> {
+): Promise<{ turn: Turn; game: Game; updatedWires: Wire[] }> => {
   await validateTurn(gameId, playerId);
 
   // #190 Phase B — 'YELLOW' is the same sentinel already used for the
@@ -810,14 +809,14 @@ export async function executeSoloCut(
 
   const advancedGame = await advanceTurn(gameId);
   return { turn: { ...turn, result: 'success' }, game: advancedGame, updatedWires };
-}
+});
 
-export async function executeDoubleDetector(
+export const executeDoubleDetector = gameAction(async (
   gameId: string,
   playerId: string,
   targetWireId1: string,
   targetWireId2: string,
-): Promise<{ turn: Turn; game: Game; updatedWires: Wire[] }> {
+): Promise<{ turn: Turn; game: Game; updatedWires: Wire[] }> => {
   await validateTurn(gameId, playerId);
 
   const player = await playersDb.getPlayerById(playerId);
@@ -845,12 +844,12 @@ export async function executeDoubleDetector(
   // The result is communicated to the player only
   const advancedGame = await advanceTurn(gameId);
   return { turn: { ...turn, result: sameValue ? 'success' : 'fail' }, game: advancedGame, updatedWires: [] };
-}
+});
 
-export async function executePlayerReady(
+export const executePlayerReady = gameAction(async (
   gameId: string,
   playerId: string,
-): Promise<{ players: Player[] }> {
+): Promise<{ players: Player[] }> => {
   const game = await gamesDb.getGameById(gameId);
   if (!game) throw new Error('Game not found');
   if (game.status !== 'waiting') throw new Error('Game is not in waiting phase');
@@ -858,7 +857,7 @@ export async function executePlayerReady(
   await playersDb.markPlayerReady(playerId);
   const players = await playersDb.getPlayersByGameId(gameId);
   return { players };
-}
+});
 
 // #190 Phase B — the equipment seam. Reds are never cut; any cut attempt
 // that resolves to red is an instant loss UNLESS a saving equipment has
@@ -876,6 +875,7 @@ async function validateTurn(gameId: string, playerId: string): Promise<Game> {
   if (!game) throw new Error('Game not found');
   if (game.status !== 'active') throw new Error('Game is not active');
   if (game.currentTurnPlayerId !== playerId) throw new Error('Not your turn');
+  if (game.pendingDualCutWireId) throw new Error('Dual cut already pending');
   return game;
 }
 
@@ -894,10 +894,10 @@ async function checkValidation(gameId: string, wireValue: string, wireColor: Wir
   return false;
 }
 
-export async function executeRevealReds(
+export const executeRevealReds = gameAction(async (
   gameId: string,
   playerId: string,
-): Promise<{ turn: Turn; game: Game; updatedWires: Wire[] }> {
+): Promise<{ turn: Turn; game: Game; updatedWires: Wire[] }> => {
   const game = await validateTurn(gameId, playerId);
 
   const missionConfig = MISSION_CONFIGS[game.mission];
@@ -915,7 +915,7 @@ export async function executeRevealReds(
 
   const advancedGame = await advanceTurn(gameId);
   return { turn: { ...turn, result: 'success' }, game: advancedGame, updatedWires };
-}
+});
 
 async function checkWinCondition(gameId: string): Promise<boolean> {
   const allWires = await wiresDb.getWiresByGameId(gameId);

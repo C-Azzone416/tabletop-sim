@@ -134,6 +134,8 @@ export interface FlipRoundResultView {
 }
 
 export interface FlipTableView {
+  /** Echo this ID on decisions so a retry cannot act on a later turn. */
+  readonly decisionId?: string;
   readonly phase: FlipPhaseView;
   readonly roundNumber: number;
   /** Resolved from the engine's dealerIndex so the client never does seat math. */
