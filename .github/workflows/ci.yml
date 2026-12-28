@@ -4,10 +4,11 @@ on:
   pull_request:
     branches:
       - develop
+      - main
 
 jobs:
   ci:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     # Local-stack E2E (decision: #decisions, 2026-07-22 — no staging secrets,
     # no Vercel SSO). These are fixed, non-sensitive config values (not
