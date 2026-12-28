@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { signIn } from "next-auth/react";
 import { GAME_REGISTRY, type GameId } from "@tabletop/shared";
 import { SERVER_URL, apiHeaders } from "../lib/serverApi";
 
@@ -71,7 +70,6 @@ export function DevLoader() {
       });
       if (!res.ok) throw new Error(`Seed failed: ${res.status}`);
       const { joinCode, profileId, playerName, players } = await res.json();
-      await signIn("credentials", { name: playerName, redirect: false });
       const seatOptions = encodeURIComponent(JSON.stringify(players ?? []));
       router.push(
         `/game/${joinCode}?profileId=${profileId}&playerName=${encodeURIComponent(playerName)}&seatOptions=${seatOptions}`

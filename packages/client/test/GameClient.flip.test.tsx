@@ -111,7 +111,7 @@ describe("GameClient — Flip rendering (#383)", () => {
   });
 
   it("waits for three ready Flip players without requiring a full five-seat room", () => {
-    render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+    render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
     act(() => vi.advanceTimersByTime(0));
     const ws = getWs();
     const start = () => screen.getByRole("button", { name: "Start Game" });
@@ -131,7 +131,7 @@ describe("GameClient — Flip rendering (#383)", () => {
   });
 
   it("asks a ready guest to wait for a third player before the host can start", () => {
-    render(<GameClient joinCode="ABC123" profileId="p2" playerName="Bob" />);
+    render(<GameClient devSeat joinCode="ABC123" profileId="p2" playerName="Bob" />);
     act(() => vi.advanceTimersByTime(0));
     const ws = getWs();
     act(() => ws.simulateMessage({ ...waitingFlip(2), localPlayerId: "p2" }));
@@ -143,7 +143,7 @@ describe("GameClient — Flip rendering (#383)", () => {
   });
 
   it("lets a Flip host retry after a player leaves during Start", () => {
-    render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+    render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
     act(() => vi.advanceTimersByTime(0));
     const ws = getWs();
     act(() => ws.simulateMessage(waitingFlip(3)));
@@ -161,7 +161,7 @@ describe("GameClient — Flip rendering (#383)", () => {
   });
 
   it("keeps one Start pending when another player joins and readies before the reply", () => {
-    render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+    render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
     act(() => vi.advanceTimersByTime(0));
     const ws = getWs();
     const initial = waitingFlip(3);
@@ -186,7 +186,7 @@ describe("GameClient — Flip rendering (#383)", () => {
   it.each(["Need at least 3 players", "Not all players are ready"])(
     "allows a retry when the roster refills in the same batch as %s",
     (message) => {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
       const initial = waitingFlip(3);
@@ -216,7 +216,7 @@ describe("GameClient — Flip rendering (#383)", () => {
   );
 
   it("renders the Flip table, not the Wire Game board, for an active flip game", () => {
-    render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+    render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
     act(() => vi.advanceTimersByTime(0));
     const ws = getWs();
 
@@ -232,7 +232,7 @@ describe("GameClient — Flip rendering (#383)", () => {
   });
 
   it("sends flip_hit when the local (active) player clicks Hit", () => {
-    render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+    render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
     act(() => vi.advanceTimersByTime(0));
     const ws = getWs();
 
@@ -249,7 +249,7 @@ describe("GameClient — Flip rendering (#383)", () => {
   });
 
   it("shows a Start Round button to the dealer during awaiting-round-start, and sends flip_start_round on click", () => {
-    render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+    render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
     act(() => vi.advanceTimersByTime(0));
     const ws = getWs();
 
@@ -265,7 +265,7 @@ describe("GameClient — Flip rendering (#383)", () => {
   });
 
   it("does not show a Start Round button to a non-dealer during awaiting-round-start", () => {
-    render(<GameClient joinCode="ABC123" profileId="p2" playerName="Bob" />);
+    render(<GameClient devSeat joinCode="ABC123" profileId="p2" playerName="Bob" />);
     act(() => vi.advanceTimersByTime(0));
     const ws = getWs();
 
@@ -283,7 +283,7 @@ describe("GameClient — Flip rendering (#383)", () => {
   });
 
   it("shows the winner on game-over", () => {
-    render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+    render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
     act(() => vi.advanceTimersByTime(0));
     const ws = getWs();
 
@@ -310,7 +310,7 @@ describe("GameClient — Flip rendering (#383)", () => {
   // so a target-choice click (and, once it exists, C4's timeout self-target
   // through the same callbacks) had nothing to call.
   it("sends flip_choose_freeze_target with targetPlayerId when the flipper picks a target", () => {
-    render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+    render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
     act(() => vi.advanceTimersByTime(0));
     const ws = getWs();
 
@@ -342,7 +342,7 @@ describe("GameClient — Flip rendering (#383)", () => {
     ];
 
     it("shows the scoreboard with the Flip 7 bonus as a distinct line during awaiting-round-start", () => {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
 
@@ -367,7 +367,7 @@ describe("GameClient — Flip rendering (#383)", () => {
     });
 
     it("hides the scoreboard before any round has completed", () => {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
 
@@ -381,7 +381,7 @@ describe("GameClient — Flip rendering (#383)", () => {
     });
 
     it("shows the scoreboard alongside the winner on game-over", () => {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
 
@@ -424,7 +424,7 @@ describe("GameClient — Flip rendering (#383)", () => {
     });
 
     it("follows the flipper owed a target choice even though a different player holds the turn", () => {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" seatOptions={seatOptions} />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" seatOptions={seatOptions} />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
 
@@ -446,7 +446,7 @@ describe("GameClient — Flip rendering (#383)", () => {
     });
 
     it("follows the dealer at the awaiting-round-start boundary", () => {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" seatOptions={seatOptions} />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" seatOptions={seatOptions} />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
 
@@ -464,7 +464,7 @@ describe("GameClient — Flip rendering (#383)", () => {
     });
 
     it("holds still on round-over/game-over instead of jumping to a phase with no controls to land on", () => {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" seatOptions={seatOptions} />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" seatOptions={seatOptions} />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
 
@@ -482,7 +482,7 @@ describe("GameClient — Flip rendering (#383)", () => {
 
     it("initialFollowActingSeat=false opts a session out of the default entirely (#410's E2E-harness escape hatch)", () => {
       render(
-        <GameClient
+        <GameClient devSeat
           joinCode="ABC123"
           profileId="p1"
           playerName="Alice"
@@ -505,7 +505,7 @@ describe("GameClient — Flip rendering (#383)", () => {
     });
 
     it("stops auto-following once the toggle is switched off, without touching a manual switch", () => {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" seatOptions={seatOptions} />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" seatOptions={seatOptions} />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
 
@@ -528,7 +528,7 @@ describe("GameClient — Flip rendering (#383)", () => {
     });
 
     it("'Go to acting seat' jumps once even while the toggle is off", () => {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" seatOptions={seatOptions} />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" seatOptions={seatOptions} />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
 
@@ -573,7 +573,7 @@ describe("GameClient — Flip rendering (#383)", () => {
     }
 
     it("renders a Leave affordance in the active game", () => {
-      render(<GameClient joinCode="ABC123" profileId="p2" playerName="Bob" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p2" playerName="Bob" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
       act(() => {
@@ -584,7 +584,7 @@ describe("GameClient — Flip rendering (#383)", () => {
     });
 
     it("clicking Leave opens the confirm rather than leaving immediately", () => {
-      render(<GameClient joinCode="ABC123" profileId="p2" playerName="Bob" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p2" playerName="Bob" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
       act(() => {
@@ -598,7 +598,7 @@ describe("GameClient — Flip rendering (#383)", () => {
     });
 
     it("updates an open confirmation when another player leaves the room", () => {
-      render(<GameClient joinCode="ABC123" profileId="p2" playerName="Bob" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p2" playerName="Bob" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
       act(() => ws.simulateMessage(guestRoom()));
@@ -614,7 +614,7 @@ describe("GameClient — Flip rendering (#383)", () => {
     });
 
     it("shows the heavier room-closes copy for the captain", () => {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
       act(() => {
@@ -627,7 +627,7 @@ describe("GameClient — Flip rendering (#383)", () => {
     });
 
     it("Cancel closes the confirm without sending leave_game or navigating", () => {
-      render(<GameClient joinCode="ABC123" profileId="p2" playerName="Bob" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p2" playerName="Bob" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
       act(() => {
@@ -646,7 +646,7 @@ describe("GameClient — Flip rendering (#383)", () => {
     });
 
     it("confirming sends leave_game and routes to /play", () => {
-      render(<GameClient joinCode="ABC123" profileId="p2" playerName="Bob" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p2" playerName="Bob" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
       act(() => {
@@ -666,7 +666,7 @@ describe("GameClient — Flip rendering (#383)", () => {
     // MissionEndedNotice (#432): play continues, and the departed seat
     // showing "Left" in the live seat-rail broadcast IS the notification.
     it("a remaining player sees the departed seat marked Left in the live table, no separate interstitial", () => {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
       act(() => {

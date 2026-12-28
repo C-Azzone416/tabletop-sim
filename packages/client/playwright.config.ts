@@ -1,5 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 import path from "path";
+import { provisionSignIn } from "./test/e2e/invitations";
 
 const baseURL = process.env.E2E_BASE_URL ?? "http://localhost:3000";
 const apiURL = process.env.E2E_API_URL ?? "http://localhost:3001";
@@ -25,6 +26,9 @@ const serverPort = new URL(apiURL).port || "3001";
 const profilesRateLimitMax = process.env.PROFILES_RATE_LIMIT_MAX ?? "200";
 process.env.PROFILES_RATE_LIMIT_MAX = profilesRateLimitMax;
 
+// Invited sign-in needs settings; these are made up for this run only.
+provisionSignIn(process.env);
+
 export default defineConfig({
   testDir: "./test/e2e",
   fullyParallel: false,
@@ -34,7 +38,8 @@ export default defineConfig({
   reporter: "list",
   use: {
     baseURL,
-    trace: "on-first-retry",
+    // Traces would record the typed (made-up) passphrase and session cookies.
+    trace: "off",
   },
   projects: [
     {
@@ -97,7 +102,8 @@ export default defineConfig({
       url: baseURL,
       reuseExistingServer: false,
       timeout: 60_000,
-      env: { ...process.env, PORT: clientPort },
+      // The web server needs neither the roster nor the signing key.
+      env: { ...process.env, PORT: clientPort, PLAYER_INVITATIONS: "", GAME_SESSION_SECRET: "", E2E_PASSPHRASE: "" },
     },
   ],
 });

@@ -22,6 +22,12 @@ A Blueprint only takes effect if the Render service is connected to it, so check
 the dashboard if the two seem to disagree. The production server's settings live
 in the Render dashboard and are not described in this repo.
 
+Player sign-in needs `GAME_SESSION_SECRET` and `PLAYER_INVITATIONS` set on the
+server (see [access-control.md](access-control.md#player-sign-in)). Set them
+before a build that uses them deploys, or nobody can sign in. The client and
+server must be deployed together, and existing web sessions have to sign in
+again.
+
 Migrations run when the server boots, and a failed migration stops the boot.
 Only `dist/index.js` runs them, so never start from `dist/app.js`, and keep the
 repo-root `db/` directory in the deployed tree.

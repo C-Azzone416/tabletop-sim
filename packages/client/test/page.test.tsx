@@ -67,6 +67,10 @@ describe("Home (app/page.tsx)", () => {
       fireEvent.change(screen.getByPlaceholderText("Choose your name"), {
         target: { value: "Alice" },
       });
+      expect(submit).toBeDisabled();
+      fireEvent.change(screen.getByPlaceholderText("Your passphrase"), {
+        target: { value: "made-up" },
+      });
       expect(submit).not.toBeDisabled();
     });
 
@@ -76,14 +80,16 @@ describe("Home (app/page.tsx)", () => {
       render(<Home />);
       await user.click(screen.getByRole("button", { name: "Join" }));
       await user.type(screen.getByPlaceholderText("Choose your name"), "Alice");
+      await user.type(screen.getByPlaceholderText("Your passphrase"), "made-up");
       await user.click(screen.getByRole("button", { name: "Enter the Room" }));
 
       expect(mockSignIn).toHaveBeenCalledWith("credentials", {
         name: "Alice",
+        passphrase: "made-up",
         redirect: false,
       });
       expect(mockRefresh).toHaveBeenCalled();
-      expect(screen.queryByText("Could not sign in. Please try a different name.")).not.toBeInTheDocument();
+      expect(screen.queryByText("Could not sign in. Check your invited name and passphrase, or try again shortly.")).not.toBeInTheDocument();
     });
 
     it("shows an error message when sign-in fails", async () => {
@@ -92,22 +98,29 @@ describe("Home (app/page.tsx)", () => {
       render(<Home />);
       await user.click(screen.getByRole("button", { name: "Join" }));
       await user.type(screen.getByPlaceholderText("Choose your name"), "Alice");
+      await user.type(screen.getByPlaceholderText("Your passphrase"), "made-up");
       await user.click(screen.getByRole("button", { name: "Enter the Room" }));
 
       expect(
-        await screen.findByText("Could not sign in. Please try a different name."),
+        await screen.findByText("Could not sign in. Check your invited name and passphrase, or try again shortly."),
       ).toBeInTheDocument();
       expect(mockRefresh).not.toHaveBeenCalled();
     });
 
-    it("does not submit when name is only whitespace", () => {
+    it("sends the name exactly as typed", async () => {
+      mockSignIn.mockResolvedValue({ error: undefined });
+      const user = userEvent.setup();
       render(<Home />);
-      fireEvent.click(screen.getByRole("button", { name: "Join" }));
-      fireEvent.change(screen.getByPlaceholderText("Choose your name"), {
-        target: { value: "   " },
+      await user.click(screen.getByRole("button", { name: "Join" }));
+      await user.type(screen.getByPlaceholderText("Choose your name"), " Alice ");
+      await user.type(screen.getByPlaceholderText("Your passphrase"), "made-up");
+      await user.click(screen.getByRole("button", { name: "Enter the Room" }));
+
+      expect(mockSignIn).toHaveBeenCalledWith("credentials", {
+        name: " Alice ",
+        passphrase: "made-up",
+        redirect: false,
       });
-      const submit = screen.getByRole("button", { name: "Enter the Room" });
-      expect(submit).toBeDisabled();
     });
   });
 

@@ -68,14 +68,14 @@ describe("GameClient — full game flow integration", () => {
   });
 
   it("shows lobby state when no game exists yet", () => {
-    render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+    render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
     act(() => vi.advanceTimersByTime(0));
     expect(screen.getByText("Game Lobby")).toBeInTheDocument();
     expect(screen.getByText("ABC123")).toBeInTheDocument();
   });
 
   it("transitions through lobby → setup → active → game over", () => {
-    render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+    render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
     act(() => vi.advanceTimersByTime(0));
     const ws = getWs();
 
@@ -164,7 +164,7 @@ describe("GameClient — full game flow integration", () => {
   });
 
   it("shows error banner when server sends error", () => {
-    render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+    render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
     act(() => vi.advanceTimersByTime(0));
     const ws = getWs();
 
@@ -185,7 +185,7 @@ describe("GameClient — full game flow integration", () => {
 
   describe("mission unlock gating (#179)", () => {
     function renderCaptainInLobby() {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
       act(() => {
@@ -222,7 +222,7 @@ describe("GameClient — full game flow integration", () => {
 
   describe("dev panel: Skip Turn", () => {
     function renderActiveGame() {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
       act(() => {
@@ -303,7 +303,7 @@ describe("GameClient — full game flow integration", () => {
 
   describe("dev panel: Reveal All Tokens", () => {
     function renderSetupGame() {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
       act(() => {
@@ -325,7 +325,7 @@ describe("GameClient — full game flow integration", () => {
     }
 
     function renderActiveGame() {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
       act(() => {
@@ -521,7 +521,7 @@ describe("GameClient — full game flow integration", () => {
   });
 
   it("shows loss overlay on game_over lost", () => {
-    render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+    render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
     act(() => vi.advanceTimersByTime(0));
     const ws = getWs();
 
@@ -579,7 +579,7 @@ describe("GameClient — full game flow integration", () => {
 
   describe("continue playing after win/loss (#157)", () => {
     it("captain sees mission controls and sending next_mission over WS", () => {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
 
@@ -616,7 +616,7 @@ describe("GameClient — full game flow integration", () => {
     });
 
     it("non-captain sees a waiting message, not mission controls", () => {
-      render(<GameClient joinCode="ABC123" profileId="p2" playerName="Bob" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p2" playerName="Bob" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
 
@@ -655,7 +655,7 @@ describe("GameClient — full game flow integration", () => {
 
   describe("join code visibility (#138)", () => {
     it("does not duplicate the join code badge in the lobby (Lobby already shows it inline)", () => {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
       act(() => {
@@ -670,7 +670,7 @@ describe("GameClient — full game flow integration", () => {
     });
 
     it("shows the join code badge during setup phase", () => {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
       act(() => {
@@ -693,7 +693,7 @@ describe("GameClient — full game flow integration", () => {
     });
 
     it("shows the join code badge during active play", () => {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
       act(() => {
@@ -737,7 +737,7 @@ describe("GameClient — full game flow integration", () => {
 
   describe("prominent error display (#error-visibility)", () => {
     it("shows an alert-role error toast during setup phase (previously had no error surface at all)", () => {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
       act(() => {
@@ -763,7 +763,7 @@ describe("GameClient — full game flow integration", () => {
     });
 
     it("shows an alert-role error toast during active play", () => {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
       act(() => {
@@ -824,14 +824,14 @@ describe("GameClient — full game flow integration", () => {
 
     it("does not render the dev panel toggle when seatOptions is empty and dev tools are off", () => {
       delete process.env.NEXT_PUBLIC_ENABLE_DEV_TOOLS;
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Dev" seatOptions={[]} />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Dev" seatOptions={[]} />);
       act(() => vi.advanceTimersByTime(0));
       expect(screen.queryByRole("button", { name: "Open dev tools" })).not.toBeInTheDocument();
     });
 
     it("renders a button per seat once the collapsed panel is opened", () => {
       render(
-        <GameClient joinCode="ABC123" profileId="p1" playerName="Dev" seatOptions={seatOptions} />
+        <GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Dev" seatOptions={seatOptions} />
       );
       act(() => vi.advanceTimersByTime(0));
       fireEvent.click(screen.getByRole("button", { name: "Open dev tools" }));
@@ -841,7 +841,7 @@ describe("GameClient — full game flow integration", () => {
 
     it("switching seats closes the old WS connection and opens a new one with the new identity", () => {
       render(
-        <GameClient joinCode="ABC123" profileId="p1" playerName="Dev" seatOptions={seatOptions} />
+        <GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Dev" seatOptions={seatOptions} />
       );
       act(() => vi.advanceTimersByTime(0));
       const firstWs = getWs();
@@ -870,7 +870,7 @@ describe("GameClient — full game flow integration", () => {
 
     it("clicking the already-active seat does not reconnect", () => {
       render(
-        <GameClient joinCode="ABC123" profileId="p1" playerName="Dev" seatOptions={seatOptions} />
+        <GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Dev" seatOptions={seatOptions} />
       );
       act(() => vi.advanceTimersByTime(0));
       expect(MockWebSocket.instances).toHaveLength(1);
@@ -901,7 +901,7 @@ describe("GameClient — full game flow integration", () => {
 
     it("follows the turn holder when the last opening-token placement lands on a different seat", () => {
       render(
-        <GameClient joinCode="ABC123" profileId="p1" playerName="Dev" seatOptions={seatOptions} />
+        <GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Dev" seatOptions={seatOptions} />
       );
       act(() => vi.advanceTimersByTime(0));
       const devWs = getWs();
@@ -964,7 +964,7 @@ describe("GameClient — full game flow integration", () => {
 
     it("shows which seat is currently being viewed on the collapsed toggle", () => {
       render(
-        <GameClient joinCode="ABC123" profileId="p1" playerName="Dev" seatOptions={seatOptions} />
+        <GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Dev" seatOptions={seatOptions} />
       );
       act(() => vi.advanceTimersByTime(0));
       const toggle = screen.getByRole("button", { name: "Open dev tools" });
@@ -992,7 +992,7 @@ describe("GameClient — full game flow integration", () => {
     // failing locally.
     it("keeps the dev panel open across a setup -> active transition (#432 review)", () => {
       render(
-        <GameClient joinCode="ABC123" profileId="p1" playerName="Dev" seatOptions={seatOptions} />
+        <GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Dev" seatOptions={seatOptions} />
       );
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
@@ -1033,7 +1033,7 @@ describe("GameClient — full game flow integration", () => {
   // phase), and player_left (roster updates, no ghost entries).
   describe("leave / room_closed / player_left (#451, #430)", () => {
     it("sends leave_game and routes to /play when Leave is clicked in the lobby", () => {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
 
@@ -1052,7 +1052,7 @@ describe("GameClient — full game flow integration", () => {
     });
 
     it("removes a departed player from the lobby roster, no ghost entry", () => {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
 
@@ -1077,7 +1077,7 @@ describe("GameClient — full game flow integration", () => {
     });
 
     it("shows a notice and an explicit way to /play when the host closes the room from the lobby", () => {
-      render(<GameClient joinCode="ABC123" profileId="p2" playerName="Bob" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p2" playerName="Bob" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
 
@@ -1110,7 +1110,7 @@ describe("GameClient — full game flow integration", () => {
     // leaving) — room_closed pre-empts every phase branch, including active
     // play, which this test exercises to prove the "every phase" claim.
     it("shows the same notice when the host closes the room mid-game", () => {
-      render(<GameClient joinCode="ABC123" profileId="p2" playerName="Bob" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p2" playerName="Bob" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
 
@@ -1157,7 +1157,7 @@ describe("GameClient — full game flow integration", () => {
   // the right outbound message.
   describe("player count control (#438)", () => {
     it("sends update_player_count with the picked value when the picker is used", () => {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
 
@@ -1180,7 +1180,7 @@ describe("GameClient — full game flow integration", () => {
   // captain's edits out and a non-captain's broadcast in.
   describe("lobby config replication (#329)", () => {
     it("sends update_lobby_config when the captain picks a mission", () => {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
 
@@ -1205,7 +1205,7 @@ describe("GameClient — full game flow integration", () => {
     });
 
     it("shows a non-captain the captain's replicated pick, read-only, on lobby_config_updated", () => {
-      render(<GameClient joinCode="ABC123" profileId="p2" playerName="Bob" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p2" playerName="Bob" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
 
@@ -1240,7 +1240,7 @@ describe("GameClient — full game flow integration", () => {
   // still at the table.
   describe("active-game leave warning (#432)", () => {
     function renderActiveGame(localProfileId: "p1" | "p2") {
-      render(<GameClient joinCode="ABC123" profileId={localProfileId} playerName={localProfileId === "p1" ? "Alice" : "Bob"} />);
+      render(<GameClient devSeat joinCode="ABC123" profileId={localProfileId} playerName={localProfileId === "p1" ? "Alice" : "Bob"} />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
 
@@ -1319,7 +1319,7 @@ describe("GameClient — full game flow integration", () => {
   // (contrast with room_closed's "Back to Play" navigation).
   describe("mission-ended interstitial, room survives (#432)", () => {
     it("shows the interstitial instead of the lobby when a non-host leave ends the mission", () => {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
 
@@ -1363,7 +1363,7 @@ describe("GameClient — full game flow integration", () => {
     });
 
     it("dismissing the interstitial reveals the lobby underneath, no navigation", () => {
-      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+      render(<GameClient devSeat joinCode="ABC123" profileId="p1" playerName="Alice" />);
       act(() => vi.advanceTimersByTime(0));
       const ws = getWs();
 

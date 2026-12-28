@@ -15,6 +15,7 @@ import { cancelFlipTurnTimeout, clearTurnDeadline } from "../src/ws/flip-turn-ti
 import { DISCONNECT_GRACE_MS } from "../src/ws/message-handler.js";
 import { inRoomOrder } from "../src/ws/room-queue.js";
 import { makeGame, makePlayer, makeProfile } from "./fixtures.js";
+import { authenticateMessage, invite, stubSessionSecret, ticketFor } from "./session-helpers.js";
 
 vi.mock("../src/db/client.js", () => ({ gameAction: (fn: unknown) => fn }));
 vi.mock("../src/db/games.js");
@@ -48,6 +49,7 @@ async function reconnect() {
     client.send(JSON.stringify(message));
     await frame;
   };
+  await send(JSON.parse(authenticateMessage(ticketFor(profile.id, profile.name), profile.id)));
   const drop = async () => {
     const closed = once(peer, "close");
     client.terminate();
@@ -59,9 +61,11 @@ async function reconnect() {
 beforeEach(async () => {
   vi.resetAllMocks();
   vi.stubEnv("LOG_LEVEL", "silent");
+  stubSessionSecret();
+  invite(profile.name);
   app = await buildApp();
   const url = await app.listen({ host: "127.0.0.1", port: 0 });
-  endpoint = url.replace(/^http:/, "ws:") + "/ws?profileId=profile&name=Alice";
+  endpoint = url.replace(/^http:/, "ws:") + "/ws";
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   vi.mocked(profiles.getProfileById).mockResolvedValue(profile);
   vi.mocked(players.getActivePlayerByProfileId).mockResolvedValue(host);

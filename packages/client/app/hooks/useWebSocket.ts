@@ -1,8 +1,10 @@
 "use client";
 
 import { useRef, useCallback, useEffect, useState } from "react";
-import type { ClientMessage, ServerMessage } from "@tabletop/shared";
+import { signOut } from "next-auth/react";
+import { SOCKET_CLOSE, type AuthenticateMessage, type ClientMessage, type ServerMessage } from "@tabletop/shared";
 import { SERVER_URL, withApiKeyParam } from "../lib/serverApi";
+import { fetchGameTicket } from "../lib/gameTicket";
 
 const MAX_RECONNECT_DELAY = 30_000;
 const INITIAL_RECONNECT_DELAY = 1_000;
@@ -10,10 +12,18 @@ const INITIAL_RECONNECT_DELAY = 1_000;
 type ConnectionStatus = "connecting" | "connected" | "disconnected";
 type MessageHandler = (message: ServerMessage) => void;
 
+interface SocketOptions {
+  /** The room this page shows, if it shows one. */
+  joinCode?: string;
+  /** A seat of a dev-seeded game, opened without signing in. */
+  devSeat?: boolean;
+}
+
 export function useWebSocket(
   onMessage: MessageHandler,
   profileId?: string,
   playerName?: string,
+  { joinCode, devSeat = false }: SocketOptions = {},
 ) {
   const wsRef = useRef<WebSocket | null>(null);
   const onMessageRef = useRef(onMessage);
@@ -21,6 +31,9 @@ export function useWebSocket(
   const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectDelayRef = useRef(INITIAL_RECONNECT_DELAY);
   const messageQueueRef = useRef<ClientMessage[]>([]);
+  // The account each socket was opened for, and whether commands may use it yet.
+  const socketOwnerRef = useRef(new WeakMap<WebSocket, string>());
+  const admittedSockets = useRef(new WeakSet<WebSocket>());
   // #467 — populated immediately before disconnect()/unmount closes a
   // socket they still hold, so that SPECIFIC socket's own onclose (which
   // fires later, asynchronously, once the close handshake completes) knows
@@ -61,24 +74,76 @@ export function useWebSocket(
     }
   }, []);
 
+  // Stops for good: nothing queued may be sent later, under any account.
+  const giveUp = useCallback((ws: WebSocket) => {
+    suppressReconnectSockets.current.add(ws);
+    messageQueueRef.current = [];
+    ws.close();
+    if (wsRef.current === ws) {
+      wsRef.current = null;
+      setStatus("disconnected");
+    }
+  }, []);
+
   const connect = useCallback(() => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) return;
+    if (!profileId) return;
+    const open = wsRef.current;
+    if (open?.readyState === WebSocket.OPEN) {
+      if (socketOwnerRef.current.get(open) === profileId) return;
+      suppressReconnectSockets.current.add(open);
+      open.close();
+    }
 
     const base = SERVER_URL.replace(/^http/, "ws") + "/ws";
     const params = new URLSearchParams();
-    if (profileId) params.set("profileId", profileId);
-    if (playerName) params.set("name", playerName);
+    // No identity in the URL for a signed-in player: that goes in the first message.
+    if (devSeat) {
+      params.set("profileId", profileId);
+      if (playerName) params.set("name", playerName);
+      if (joinCode) params.set("joinCode", joinCode);
+    }
     withApiKeyParam(params);
     const wsUrl = params.toString() ? `${base}?${params}` : base;
     setStatus("connecting");
 
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
+    socketOwnerRef.current.set(ws, profileId);
 
-    ws.onopen = () => {
+    const admitted = () => {
+      admittedSockets.current.add(ws);
       setStatus("connected");
       reconnectDelayRef.current = INITIAL_RECONNECT_DELAY;
       flushQueue(ws);
+    };
+
+    ws.onopen = () => {
+      if (devSeat) {
+        admitted();
+        return;
+      }
+      void fetchGameTicket().then((result) => {
+        if (wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) return;
+        if (result.kind === "unavailable") {
+          // Closed without giving up, so the usual backoff retries.
+          ws.close();
+        } else if (result.kind === "signed-out") {
+          giveUp(ws);
+          void signOut({ callbackUrl: "/" });
+        } else if (result.profileId !== profileId) {
+          // Another account signed in since this page was loaded.
+          giveUp(ws);
+        } else {
+          const authenticate: AuthenticateMessage = {
+            type: "authenticate",
+            token: result.ticket,
+            expectedProfileId: profileId,
+            joinCode,
+          };
+          ws.send(JSON.stringify(authenticate));
+          admitted();
+        }
+      });
     };
 
     ws.onmessage = (event) => {
@@ -133,7 +198,11 @@ export function useWebSocket(
       // recovering from.
       if (!isCurrentSocket) return;
       // Don't reconnect on auth failure — server rejected us, retrying won't help
-      if (event.code === 4001) return;
+      if (event.code === SOCKET_CLOSE.unauthenticated || event.code === SOCKET_CLOSE.mismatch) {
+        messageQueueRef.current = [];
+        if (event.code === SOCKET_CLOSE.unauthenticated && !devSeat) void signOut({ callbackUrl: "/" });
+        return;
+      }
       // Exponential backoff reconnect
       const delay = reconnectDelayRef.current;
       reconnectDelayRef.current = Math.min(delay * 2, MAX_RECONNECT_DELAY);
@@ -144,7 +213,12 @@ export function useWebSocket(
       console.error("[ws] error", event);
       ws.close();
     };
-  }, [flushQueue, profileId, playerName]);
+  }, [flushQueue, giveUp, profileId, playerName, joinCode, devSeat]);
+
+  // Commands queued for one account are dropped when the account changes.
+  useEffect(() => () => {
+    messageQueueRef.current = [];
+  }, [profileId]);
 
   useEffect(() => {
     connectRef.current = connect;
@@ -172,13 +246,18 @@ export function useWebSocket(
 
   const send = useCallback((message: ClientMessage) => {
     console.log('[ws] send:', message.type);
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify(message));
+    const ws = wsRef.current;
+    if (
+      ws?.readyState === WebSocket.OPEN &&
+      admittedSockets.current.has(ws) &&
+      socketOwnerRef.current.get(ws) === profileId
+    ) {
+      ws.send(JSON.stringify(message));
     } else {
       // Queue message to be sent when connection opens
       messageQueueRef.current.push(message);
     }
-  }, []);
+  }, [profileId]);
 
   useEffect(() => {
     return () => {

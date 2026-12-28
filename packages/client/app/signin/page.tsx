@@ -8,24 +8,26 @@ import { GameRoomScene } from "../components/GameRoomScene";
 export default function SignInPage() {
   const router = useRouter();
   const [name, setName] = useState("");
+  const [passphrase, setPassphrase] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [expanded, setExpanded] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (!name || !passphrase) return;
 
     setLoading(true);
     setError("");
 
     const result = await signIn("credentials", {
-      name: name.trim(),
+      name,
+      passphrase,
       redirect: false,
     });
 
     if (result?.error) {
-      setError("Could not sign in. Please try a different name.");
+      setError("Could not sign in. Check your invited name and passphrase, or try again shortly.");
       setLoading(false);
     } else {
       router.push("/");
@@ -73,6 +75,17 @@ export default function SignInPage() {
                   autoFocus
                   className="w-full rounded-cab border-2 border-outline bg-surface px-4 py-3 text-ink placeholder-ink-muted focus:outline-none"
                 />
+                <input
+                  id="player-passphrase"
+                  type="password"
+                  aria-label="Passphrase"
+                  value={passphrase}
+                  onChange={(e) => setPassphrase(e.target.value)}
+                  placeholder="Your passphrase"
+                  autoComplete="current-password"
+                  maxLength={200}
+                  className="mt-3 w-full rounded-cab border-2 border-outline bg-surface px-4 py-3 text-ink placeholder-ink-muted focus:outline-none"
+                />
               </div>
 
               {error && (
@@ -83,7 +96,7 @@ export default function SignInPage() {
 
               <button
                 type="submit"
-                disabled={!name.trim() || loading}
+                disabled={!name || !passphrase || loading}
                 className="press w-full min-h-11 rounded-cab border-2 border-outline bg-accent px-4 py-3 font-bold text-accent-ink shadow-print-sm disabled:opacity-50"
               >
                 {loading ? "Joining..." : "Enter the Room"}

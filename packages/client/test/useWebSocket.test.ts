@@ -2,6 +2,20 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act } from "@testing-library/react";
 import { useWebSocket } from "../app/hooks/useWebSocket";
 import type { ServerMessage } from "@tabletop/shared";
+import type { TicketResult } from "../app/lib/gameTicket";
+
+const mockSignOut = vi.fn();
+vi.mock("next-auth/react", () => ({
+  signOut: (...args: unknown[]) => mockSignOut(...args),
+}));
+
+const mockTicket = vi.fn<() => Promise<TicketResult>>();
+vi.mock("../app/lib/gameTicket", () => ({
+  fetchGameTicket: () => mockTicket(),
+}));
+
+// A dev seat needs no ticket, so the transport behaviour below is synchronous.
+const DEV = { devSeat: true };
 
 class MockWebSocket {
   static instances: MockWebSocket[] = [];
@@ -58,13 +72,13 @@ describe("useWebSocket", () => {
 
   it("starts disconnected", () => {
     const onMessage = vi.fn();
-    const { result } = renderHook(() => useWebSocket(onMessage));
+    const { result } = renderHook(() => useWebSocket(onMessage, "p1", "Alice", DEV));
     expect(result.current.status).toBe("disconnected");
   });
 
   it("connects and transitions to connected status", () => {
     const onMessage = vi.fn();
-    const { result } = renderHook(() => useWebSocket(onMessage));
+    const { result } = renderHook(() => useWebSocket(onMessage, "p1", "Alice", DEV));
 
     act(() => result.current.connect());
     expect(result.current.status).toBe("connecting");
@@ -76,7 +90,7 @@ describe("useWebSocket", () => {
 
   it("passes parsed messages to onMessage callback", () => {
     const onMessage = vi.fn();
-    const { result } = renderHook(() => useWebSocket(onMessage));
+    const { result } = renderHook(() => useWebSocket(onMessage, "p1", "Alice", DEV));
 
     act(() => result.current.connect());
     const ws = MockWebSocket.instances[0];
@@ -89,7 +103,7 @@ describe("useWebSocket", () => {
 
   it("sends messages when connected", () => {
     const onMessage = vi.fn();
-    const { result } = renderHook(() => useWebSocket(onMessage));
+    const { result } = renderHook(() => useWebSocket(onMessage, "p1", "Alice", DEV));
 
     act(() => result.current.connect());
     const ws = MockWebSocket.instances[0];
@@ -101,7 +115,7 @@ describe("useWebSocket", () => {
 
   it("queues messages when not connected and flushes on connect", () => {
     const onMessage = vi.fn();
-    const { result } = renderHook(() => useWebSocket(onMessage));
+    const { result } = renderHook(() => useWebSocket(onMessage, "p1", "Alice", DEV));
 
     act(() => result.current.send({ type: "start_game" }));
     act(() => result.current.connect());
@@ -114,7 +128,7 @@ describe("useWebSocket", () => {
 
   it("reconnects with exponential backoff on close", () => {
     const onMessage = vi.fn();
-    const { result } = renderHook(() => useWebSocket(onMessage));
+    const { result } = renderHook(() => useWebSocket(onMessage, "p1", "Alice", DEV));
 
     act(() => result.current.connect());
     const ws1 = MockWebSocket.instances[0];
@@ -138,7 +152,7 @@ describe("useWebSocket", () => {
 
   it("does not reconnect on close code 4001 (unauthenticated)", () => {
     const onMessage = vi.fn();
-    const { result } = renderHook(() => useWebSocket(onMessage));
+    const { result } = renderHook(() => useWebSocket(onMessage, "p1", "Alice", DEV));
 
     act(() => result.current.connect());
     const ws = MockWebSocket.instances[0];
@@ -153,7 +167,7 @@ describe("useWebSocket", () => {
 
   it("disconnect sets status to disconnected", () => {
     const onMessage = vi.fn();
-    const { result } = renderHook(() => useWebSocket(onMessage));
+    const { result } = renderHook(() => useWebSocket(onMessage, "p1", "Alice", DEV));
 
     act(() => result.current.connect());
     const ws = MockWebSocket.instances[0];
@@ -176,7 +190,7 @@ describe("useWebSocket", () => {
   describe("disconnect() never schedules a reconnect for the socket it closes (#467)", () => {
     it("a plain disconnect() does not reconnect", () => {
       const onMessage = vi.fn();
-      const { result } = renderHook(() => useWebSocket(onMessage));
+      const { result } = renderHook(() => useWebSocket(onMessage, "p1", "Alice", DEV));
 
       act(() => result.current.connect());
       const ws = MockWebSocket.instances[0];
@@ -193,7 +207,7 @@ describe("useWebSocket", () => {
     // call is what triggered the ping-pong.
     it("disconnect(code, reason) with a non-4001 code does not reconnect either", () => {
       const onMessage = vi.fn();
-      const { result } = renderHook(() => useWebSocket(onMessage));
+      const { result } = renderHook(() => useWebSocket(onMessage, "p1", "Alice", DEV));
 
       act(() => result.current.connect());
       const ws = MockWebSocket.instances[0];
@@ -210,7 +224,7 @@ describe("useWebSocket", () => {
     // swallow a LATER, genuinely-unexpected close's reconnect.
     it("does not suppress a later unrelated close's reconnect", () => {
       const onMessage = vi.fn();
-      const { result } = renderHook(() => useWebSocket(onMessage));
+      const { result } = renderHook(() => useWebSocket(onMessage, "p1", "Alice", DEV));
 
       act(() => result.current.disconnect()); // nothing connected yet — no-op
 
@@ -227,7 +241,7 @@ describe("useWebSocket", () => {
     // reconnects normally — the suppression is one-shot, not sticky.
     it("a genuine close after a prior intentional disconnect still reconnects", () => {
       const onMessage = vi.fn();
-      const { result } = renderHook(() => useWebSocket(onMessage));
+      const { result } = renderHook(() => useWebSocket(onMessage, "p1", "Alice", DEV));
 
       act(() => result.current.connect());
       const ws1 = MockWebSocket.instances[0];
@@ -247,7 +261,7 @@ describe("useWebSocket", () => {
 
     it("unmount closes the socket without leaving a reconnect timer armed", () => {
       const onMessage = vi.fn();
-      const { result, unmount } = renderHook(() => useWebSocket(onMessage));
+      const { result, unmount } = renderHook(() => useWebSocket(onMessage, "p1", "Alice", DEV));
 
       act(() => result.current.connect());
       const ws = MockWebSocket.instances[0];
@@ -271,7 +285,7 @@ describe("useWebSocket", () => {
     // above already fixed) nothing left to reconnect and repair it either.
     it("a stale socket's late close does not wipe the reference to a newer connection", () => {
       const onMessage = vi.fn();
-      const { result } = renderHook(() => useWebSocket(onMessage));
+      const { result } = renderHook(() => useWebSocket(onMessage, "p1", "Alice", DEV));
 
       act(() => result.current.connect());
       const ws1 = MockWebSocket.instances[0];
@@ -313,7 +327,7 @@ describe("useWebSocket", () => {
     // mistake: never let one socket's state answer for a different socket.
     it("a genuine close on the new socket still reconnects, even while an old socket's deliberate close is still pending", () => {
       const onMessage = vi.fn();
-      const { result } = renderHook(() => useWebSocket(onMessage));
+      const { result } = renderHook(() => useWebSocket(onMessage, "p1", "Alice", DEV));
 
       act(() => result.current.connect());
       const ws1 = MockWebSocket.instances[0];
@@ -353,7 +367,7 @@ describe("useWebSocket", () => {
     // live traffic on the real connection.
     it("a stale socket's late message is not delivered once a newer connection is current", () => {
       const onMessage = vi.fn();
-      const { result } = renderHook(() => useWebSocket(onMessage));
+      const { result } = renderHook(() => useWebSocket(onMessage, "p1", "Alice", DEV));
 
       act(() => result.current.connect());
       const ws1 = MockWebSocket.instances[0];
@@ -385,7 +399,7 @@ describe("useWebSocket", () => {
   // intentional close from a genuine one at the WS layer.
   it("disconnect(code, reason) passes both through to the socket's close call", () => {
     const onMessage = vi.fn();
-    const { result } = renderHook(() => useWebSocket(onMessage));
+    const { result } = renderHook(() => useWebSocket(onMessage, "p1", "Alice", DEV));
 
     act(() => result.current.connect());
     const ws = MockWebSocket.instances[0];
@@ -397,7 +411,7 @@ describe("useWebSocket", () => {
 
   it("handles errors by closing the connection", () => {
     const onMessage = vi.fn();
-    const { result } = renderHook(() => useWebSocket(onMessage));
+    const { result } = renderHook(() => useWebSocket(onMessage, "p1", "Alice", DEV));
 
     act(() => result.current.connect());
     const ws = MockWebSocket.instances[0];
@@ -409,7 +423,7 @@ describe("useWebSocket", () => {
 
   it("ignores malformed messages without crashing", () => {
     const onMessage = vi.fn();
-    const { result } = renderHook(() => useWebSocket(onMessage));
+    const { result } = renderHook(() => useWebSocket(onMessage, "p1", "Alice", DEV));
 
     act(() => result.current.connect());
     const ws = MockWebSocket.instances[0];
@@ -420,30 +434,40 @@ describe("useWebSocket", () => {
   });
 
   describe("URL building", () => {
-    it("includes profileId and playerName in WS URL", () => {
+    it("includes the dev seat in the WS URL", () => {
       const onMessage = vi.fn();
-      const { result } = renderHook(
-        (props) => useWebSocket(props.onMessage, props.profileId, props.playerName),
-        { initialProps: { onMessage, profileId: "abc123", playerName: "Alice" } },
+      const { result } = renderHook(() =>
+        useWebSocket(onMessage, "abc123", "Alice", { devSeat: true, joinCode: "ROOM01" }),
       );
       act(() => result.current.connect());
       expect(MockWebSocket.instances[0].url).toContain("profileId=abc123");
       expect(MockWebSocket.instances[0].url).toContain("name=Alice");
+      expect(MockWebSocket.instances[0].url).toContain("joinCode=ROOM01");
     });
 
-    it("builds base URL when no auth params provided", () => {
+    it("puts no identity in a signed-in player's URL", () => {
       const onMessage = vi.fn();
-      const { result } = renderHook(() => useWebSocket(onMessage));
+      const { result } = renderHook(() =>
+        useWebSocket(onMessage, "abc123", "Alice", { joinCode: "ROOM01" }),
+      );
       act(() => result.current.connect());
       const url = MockWebSocket.instances[0].url;
-      expect(url).not.toContain("profileId");
-      expect(url).not.toContain("name=");
+      expect(url).not.toContain("abc123");
+      expect(url).not.toContain("Alice");
+      expect(url).not.toContain("ROOM01");
+    });
+
+    it("does not connect without an account", () => {
+      const onMessage = vi.fn();
+      const { result } = renderHook(() => useWebSocket(onMessage, "", ""));
+      act(() => result.current.connect());
+      expect(MockWebSocket.instances).toHaveLength(0);
     });
 
     it("rebuilds connect with updated URL when profileId changes (stale closure regression)", () => {
       const onMessage = vi.fn();
       const { result, rerender } = renderHook(
-        (props) => useWebSocket(props.onMessage, props.profileId, props.playerName),
+        (props) => useWebSocket(props.onMessage, props.profileId, props.playerName, DEV),
         { initialProps: { onMessage, profileId: "", playerName: "" } },
       );
 
@@ -458,6 +482,128 @@ describe("useWebSocket", () => {
       act(() => result.current.connect());
       expect(MockWebSocket.instances[0].url).toContain("profileId=xyz");
       expect(MockWebSocket.instances[0].url).toContain("name=Bob");
+    });
+  });
+
+  describe("signed-in players", () => {
+    const granted = (profileId = "p1"): TicketResult => ({ kind: "ok", ticket: "made-up-ticket", profileId });
+    const sent = (ws: MockWebSocket) => ws.send.mock.calls.map(([data]) => JSON.parse(data).type);
+    // Lets the ticket promise settle.
+    const open = async (ws: MockWebSocket) => {
+      await act(async () => ws.simulateOpen());
+    };
+
+    beforeEach(() => {
+      mockSignOut.mockReset();
+      mockTicket.mockReset().mockResolvedValue(granted());
+    });
+
+    const player = () =>
+      renderHook(
+        ({ profileId }) => useWebSocket(vi.fn(), profileId, "Alice", { joinCode: "ROOM01" }),
+        { initialProps: { profileId: "p1" } },
+      );
+
+    it("authenticates first, then sends what was waiting", async () => {
+      const { result } = player();
+      act(() => {
+        result.current.send({ type: "player_ready" });
+        result.current.connect();
+      });
+      const ws = MockWebSocket.instances[0];
+      await open(ws);
+
+      expect(sent(ws)).toEqual(["authenticate", "player_ready"]);
+      expect(JSON.parse(ws.send.mock.calls[0][0])).toEqual({
+        type: "authenticate",
+        token: "made-up-ticket",
+        expectedProfileId: "p1",
+        joinCode: "ROOM01",
+      });
+      expect(result.current.status).toBe("connected");
+    });
+
+    it("holds commands until the ticket arrives", async () => {
+      let grant!: (ticket: TicketResult) => void;
+      mockTicket.mockReturnValue(new Promise((resolve) => { grant = resolve; }));
+      const { result } = player();
+      act(() => result.current.connect());
+      const ws = MockWebSocket.instances[0];
+      await open(ws);
+
+      act(() => result.current.send({ type: "player_ready" }));
+      expect(ws.send).not.toHaveBeenCalled();
+
+      await act(async () => grant(granted()));
+      expect(sent(ws)).toEqual(["authenticate", "player_ready"]);
+    });
+
+    it.each<[string, TicketResult, number]>([
+      ["another account is now signed in", granted("p2"), 0],
+      ["nobody is signed in", { kind: "signed-out" }, 1],
+    ])("sends nothing and stops when %s", async (_, ticket, signOuts) => {
+      mockTicket.mockResolvedValue(ticket);
+      const { result } = player();
+      act(() => {
+        result.current.send({ type: "player_ready" });
+        result.current.connect();
+      });
+      const ws = MockWebSocket.instances[0];
+      await open(ws);
+
+      expect(ws.send).not.toHaveBeenCalled();
+      expect(mockSignOut).toHaveBeenCalledTimes(signOuts);
+      act(() => vi.advanceTimersByTime(30_000));
+      expect(MockWebSocket.instances).toHaveLength(1);
+
+      mockTicket.mockResolvedValue(granted());
+      act(() => result.current.connect());
+      await open(MockWebSocket.instances[1]);
+      expect(sent(MockWebSocket.instances[1])).toEqual(["authenticate"]);
+    });
+
+    it("retries when no ticket can be had for now", async () => {
+      mockTicket.mockResolvedValue({ kind: "unavailable" });
+      const { result } = player();
+      act(() => result.current.connect());
+      await open(MockWebSocket.instances[0]);
+
+      act(() => vi.advanceTimersByTime(1000));
+      expect(MockWebSocket.instances).toHaveLength(2);
+    });
+
+    it.each([
+      [4001, 1],
+      [4004, 0],
+    ])("does not reconnect after close %i", async (code, signOuts) => {
+      const { result } = player();
+      act(() => result.current.connect());
+      const ws = MockWebSocket.instances[0];
+      await open(ws);
+
+      act(() => { ws.onclose?.({ code, reason: "" }); });
+      act(() => vi.advanceTimersByTime(30_000));
+
+      expect(MockWebSocket.instances).toHaveLength(1);
+      expect(mockSignOut).toHaveBeenCalledTimes(signOuts);
+    });
+
+    it("drops waiting commands, and the old socket, when the account changes", async () => {
+      const { result, rerender } = player();
+      act(() => result.current.connect());
+      const first = MockWebSocket.instances[0];
+      await open(first);
+      rerender({ profileId: "p2" });
+
+      act(() => result.current.send({ type: "player_ready" }));
+      expect(sent(first)).toEqual(["authenticate"]);
+
+      mockTicket.mockResolvedValue(granted("p2"));
+      act(() => result.current.connect());
+      expect(first.close).toHaveBeenCalled();
+      await open(MockWebSocket.instances[1]);
+      // Queued by the new account, so it is the new account's to send.
+      expect(sent(MockWebSocket.instances[1])).toEqual(["authenticate", "player_ready"]);
     });
   });
 });

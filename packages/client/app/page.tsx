@@ -10,6 +10,7 @@ export default function Home() {
   const router = useRouter();
   const { data: session, status: sessionStatus } = useSession();
   const [name, setName] = useState("");
+  const [passphrase, setPassphrase] = useState("");
   const [signInError, setSignInError] = useState("");
   const [signInLoading, setSignInLoading] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -18,18 +19,19 @@ export default function Home() {
 
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (!name || !passphrase) return;
 
     setSignInLoading(true);
     setSignInError("");
 
     const result = await signIn("credentials", {
-      name: name.trim(),
+      name,
+      passphrase,
       redirect: false,
     });
 
     if (result?.error) {
-      setSignInError("Could not sign in. Please try a different name.");
+      setSignInError("Could not sign in. Check your invited name and passphrase, or try again shortly.");
       setSignInLoading(false);
     } else {
       router.refresh();
@@ -108,11 +110,22 @@ export default function Home() {
                   autoFocus
                   className="w-full rounded-cab border-2 border-outline bg-surface px-4 py-3 text-ink placeholder-ink-muted focus:outline-none"
                 />
+                <input
+                  id="player-passphrase"
+                  type="password"
+                  aria-label="Passphrase"
+                  value={passphrase}
+                  onChange={(e) => setPassphrase(e.target.value)}
+                  placeholder="Your passphrase"
+                  autoComplete="current-password"
+                  maxLength={200}
+                  className="mt-3 w-full rounded-cab border-2 border-outline bg-surface px-4 py-3 text-ink placeholder-ink-muted focus:outline-none"
+                />
               </div>
 
               <button
                 type="submit"
-                disabled={!name.trim() || signInLoading}
+                disabled={!name || !passphrase || signInLoading}
                 className="press w-full min-h-11 rounded-cab border-2 border-outline bg-accent px-4 py-3 font-bold text-accent-ink shadow-print-sm disabled:opacity-50"
               >
                 {signInLoading ? "Joining..." : "Enter the Room"}

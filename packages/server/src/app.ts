@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
-import type { ServerMessage } from '@tabletop/shared';
+import { isSupportedName, PROOF_PURPOSE, SOCKET_CLOSE, type ServerMessage } from '@tabletop/shared';
 import cors from '@fastify/cors';
 import websocket from '@fastify/websocket';
 import * as gamesDb from './db/games.js';
@@ -12,7 +12,11 @@ import {
   beginReconnect, getAuthenticatedUser, setAuthenticatedUser, registerConnection,
   hasPendingLeave, cancelPendingLeave, broadcastToGame,
 } from './ws/connection-manager.js';
-import { authenticateUpgrade, authenticateProfile } from './ws/auth.js';
+import { authenticateProfile, type AuthenticatedUser } from './ws/auth.js';
+import { InvitationConfigError, verifyInvitation } from './auth/invitations.js';
+import {
+  bearerToken, hasSessionSecret, issueSession, issueTicket, mayStillAct, readProof, reconnectKey,
+} from './auth/session-proof.js';
 import { publishGameState } from './ws/state-broadcaster.js';
 import { inRoomOrder } from './ws/room-queue.js';
 import { TRUST_PROXY_ONE_HOP } from './trust-proxy.js';
@@ -83,6 +87,54 @@ function createRateLimiter(max: number, windowMs: number): (key: string) => bool
     entry.count += 1;
     return entry.count <= max;
   };
+}
+
+// How long a new socket may take to send its ticket.
+const AUTHENTICATE_TIMEOUT_MS = 10_000;
+
+interface Admission {
+  user: AuthenticatedUser;
+  joinCode?: string;
+}
+
+// The first message of a signed-in player's socket. Checks the ticket's role,
+// that it belongs to the account the page was loaded for, and its shape.
+function readAuthentication(raw: string): Admission | 'mismatch' | null {
+  let msg: Record<string, unknown>;
+  try {
+    msg = (JSON.parse(raw) ?? {}) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  if (msg.type !== 'authenticate') return null;
+  const session = readProof(msg.token, PROOF_PURPOSE.ticket);
+  if (!session) return null;
+  // Nothing a page queued for one account may run as another.
+  if (msg.expectedProfileId !== session.profileId) return 'mismatch';
+  const { joinCode } = msg;
+  if (joinCode !== undefined && (typeof joinCode !== 'string' || !joinCode || joinCode.length > 12)) return null;
+  return { user: { profileId: session.profileId, name: session.name, session }, joinCode };
+}
+
+// Seed and E2E tooling opens seats by query parameters. Only outside
+// production, and only for a seat in a dev-seeded room (checked on admission).
+function readDevSeat(url: string): Admission | null {
+  if (process.env.ENABLE_DEV_SEED !== 'true' || process.env.NODE_ENV === 'production') return null;
+  const query = new URL(url, 'http://localhost').searchParams;
+  const profileId = query.get('profileId');
+  const name = query.get('name');
+  const joinCode = query.get('joinCode');
+  if (!profileId || !name || !joinCode) return null;
+  return { user: { profileId, name, devSeat: true }, joinCode };
+}
+
+// The seat this connection may resume: the one in the room the page shows, or
+// for a page that shows none, the player's current seat.
+async function findSeat({ user, joinCode }: Admission) {
+  if (!joinCode) return playersDb.getActivePlayerByProfileId(user.profileId);
+  const seat = await playersDb.getSeatByProfileAndJoinCode(user.profileId, joinCode);
+  if (seat && user.devSeat && await gamesDb.getGameCreatedVia(seat.gameId) !== 'dev_seed') return null;
+  return seat;
 }
 
 export async function buildApp() {
@@ -225,34 +277,60 @@ export async function buildApp() {
       }
     },
   }, async (request, reply) => {
-    const { name } = request.body as { name: string };
-    if (!name || typeof name !== 'string' || name.trim().length === 0 || name.trim().length > 20) {
-      return reply.status(400).send({ error: 'name is required (1-20 chars)' });
+    const { name, passphrase } = (request.body ?? {}) as { name?: unknown; passphrase?: unknown };
+    // The name is used exactly as given: invitations are never matched loosely.
+    if (!isSupportedName(name) || typeof passphrase !== 'string' || !passphrase) {
+      return reply.status(400).send({ error: 'name (1-20 chars) and passphrase are required' });
     }
-    const trimmed = name.trim();
-    // #252 — invite-only: a shared secret alone doesn't stop anyone holding
-    // it from minting or claiming an arbitrary name, so this checks the
-    // allow-list before either branch of find-or-create, not just create.
-    if (profileAllowlist && !profileAllowlist.has(trimmed.toLowerCase())) {
-      return reply.status(403).send({ error: 'This name is not on the invite list' });
-    }
+    const unavailable = () => {
+      app.log.error('[POST /profiles] sign-in unavailable: check GAME_SESSION_SECRET and PLAYER_INVITATIONS');
+      return reply.status(503).send({ error: 'Sign-in is unavailable' });
+    };
+    // There is no name-only fallback for an unconfigured server.
+    if (!hasSessionSecret()) return unavailable();
     try {
-      const existing = await profilesDb.getProfileByName(trimmed);
-      if (existing) {
-        return { profile: existing };
+      const invitation = await verifyInvitation(name, passphrase, request.ip);
+      // One answer for an unknown name and a wrong passphrase.
+      if (!invitation) return reply.status(401).send({ error: 'Sign-in failed' });
+      // #252 — the allow-list still applies on top of the invitation.
+      if (profileAllowlist && !profileAllowlist.has(name.toLowerCase())) {
+        return reply.status(403).send({ error: 'This name is not on the invite list' });
       }
-      const profile = await profilesDb.createProfile(trimmed);
-      return reply.status(201).send({ profile });
+      const existing = await profilesDb.getProfileByName(name);
+      const profile = existing ?? await profilesDb.createProfile(name);
+      const session = issueSession({ profileId: profile.id, name: profile.name, revision: invitation.revision });
+      return reply.status(existing ? 200 : 201).send({ profile, session });
     } catch (err) {
+      if (err instanceof InvitationConfigError) return unavailable();
       app.log.error({ err }, '[POST /profiles] DB error');
       return reply.status(500).send({ error: 'Internal server error' });
     }
   });
 
+  // Exchanges the session held by the web server for a ticket the browser may
+  // hold: it expires in a minute and carries the end of the session with it.
+  app.post('/sessions/ticket', async (request, reply) => {
+    const session = readProof(bearerToken(request.headers.authorization), PROOF_PURPOSE.session);
+    try {
+      if (!session || !await authenticateProfile(session.profileId, session.name)) {
+        return reply.status(401).send({ error: 'Authentication required' });
+      }
+      return { ticket: issueTicket(session).token, profileId: session.profileId };
+    } catch (err) {
+      app.log.error({ err }, '[POST /sessions/ticket] DB error');
+      return reply.status(500).send({ error: 'Internal server error' });
+    }
+  });
+
+  // Reads are open to a ticket holder only, never to a dev fixture seat.
+  async function authenticateRequest(request: FastifyRequest) {
+    const session = readProof(bearerToken(request.headers.authorization), PROOF_PURPOSE.ticket);
+    return session && authenticateProfile(session.profileId, session.name);
+  }
+
   // #194/#222 — the caller must be signed in as the profile named in the URL.
   async function requireOwnProfile(request: FastifyRequest, reply: FastifyReply) {
-    const { profileId, name } = request.query as { profileId?: string; name?: string };
-    const user = await authenticateProfile(profileId, name);
+    const user = await authenticateRequest(request);
     if (!user) {
       return reply.status(401).send({ error: 'Authentication required' });
     }
@@ -264,7 +342,7 @@ export async function buildApp() {
   // #194 — own-profile only: a profile's {id, name} composes with #189's
   // un-gated mission-outcomes route into a profile-enumeration + history-leak
   // path once a profileId is known by any means, so this can't stay open.
-  app.get<{ Params: { id: string }; Querystring: { profileId?: string; name?: string } }>('/profiles/:id', { preHandler: requireOwnProfile }, async (request, reply) => {
+  app.get<{ Params: { id: string } }>('/profiles/:id', { preHandler: requireOwnProfile }, async (request, reply) => {
     try {
       const profile = await profilesDb.getProfileById(request.params.id);
       if (!profile) {
@@ -283,9 +361,8 @@ export async function buildApp() {
   // history-leak the #194 comment on /profiles/:id above warned would
   // compose with an un-gated mission-outcomes endpoint — it just hadn't
   // been closed yet. IMPORTANT: the client's useMissionOutcomes call must
-  // ship credentialed (profileId/name query params) in the same window as
-  // this gate, or the mission-unlock picker breaks for everyone — see #222.
-  app.get<{ Params: { id: string }; Querystring: { profileId?: string; name?: string } }>('/profiles/:id/mission-outcomes', { preHandler: requireOwnProfile }, async (request, reply) => {
+  // send its ticket, or the mission-unlock picker breaks — see #222.
+  app.get<{ Params: { id: string } }>('/profiles/:id/mission-outcomes', { preHandler: requireOwnProfile }, async (request, reply) => {
     try {
       const profile = await profilesDb.getProfileById(request.params.id);
       if (!profile) {
@@ -302,8 +379,8 @@ export async function buildApp() {
   // #194 — seated-player-in-that-game only: returns mission/detonator state
   // and every seated player's id/name/seatOrder, which was a full identity +
   // live-progress leak to anyone with a join code, no session required.
-  app.get<{ Params: { joinCode: string }; Querystring: { profileId?: string; name?: string } }>('/games/:joinCode', async (request, reply) => {
-    const user = await authenticateProfile(request.query.profileId, request.query.name);
+  app.get<{ Params: { joinCode: string } }>('/games/:joinCode', async (request, reply) => {
+    const user = await authenticateRequest(request);
     if (!user) {
       return reply.status(401).send({ error: 'Authentication required' });
     }
@@ -325,19 +402,42 @@ export async function buildApp() {
     }
   });
 
-  app.get('/ws', { websocket: true }, async (socket, request) => {
-    // Register handlers synchronously before any awaits so messages sent
-    // immediately on client onopen aren't silently dropped. Messages arriving
-    // before auth + reconnect complete are buffered and replayed afterward.
+  app.get('/ws', { websocket: true }, (socket, request) => {
+    // Register handlers synchronously so messages sent immediately on client
+    // onopen aren't silently dropped. Messages arriving before auth + reconnect
+    // complete are buffered and replayed afterward.
     const pendingMessages: Buffer[] = [];
+    let admitting = false;
     let authComplete = false;
 
+    const refuse = () => {
+      socket.send(JSON.stringify({ type: 'error', message: 'Authentication required' }));
+      socket.close(SOCKET_CLOSE.unauthenticated, 'Unauthenticated');
+    };
+
+    const devSeat = readDevSeat(request.url);
+    // 4000 is retryable: a slow ticket is not a rejected one.
+    const authTimeout = devSeat ? undefined
+      : setTimeout(() => socket.close(4000, 'Authentication timed out'), AUTHENTICATE_TIMEOUT_MS);
+
     socket.on('message', async (raw: Buffer) => {
-      if (!authComplete) {
+      if (authComplete) {
+        await handleMessage(socket, raw.toString(), app.log);
+        return;
+      }
+      if (admitting) {
         pendingMessages.push(raw);
         return;
       }
-      await handleMessage(socket, raw.toString(), app.log);
+      admitting = true;
+      clearTimeout(authTimeout);
+      const admission = readAuthentication(raw.toString());
+      if (!admission) return refuse();
+      if (admission === 'mismatch') {
+        socket.close(SOCKET_CLOSE.mismatch, 'Signed in as another player');
+        return;
+      }
+      await admit(admission);
     });
 
     // #431/#446 — a disconnect arms a deferred leave rather than performing
@@ -345,70 +445,93 @@ export async function buildApp() {
     // own reconnects (a reload, a seat switch) must not read as leaving.
     // Reconnect and grace expiry take their place in the same room queue.
     socket.on('close', (code: number) => {
+      clearTimeout(authTimeout);
       handleDisconnect(socket, code, app.log);
     });
 
     socket.on('error', (err: Error) => {
       app.log.error(err, 'WebSocket error');
+      clearTimeout(authTimeout);
       handleDisconnect(socket, undefined, app.log);
     });
 
-    try {
-      const user = await authenticateUpgrade(request);
-      if (!user) {
-        socket.send(JSON.stringify({ type: 'error', message: 'Authentication required' }));
-        socket.close(4001, 'Unauthenticated');
-        return;
-      }
+    if (devSeat) {
+      admitting = true;
+      void admit(devSeat);
+    }
 
-      if (socket.readyState !== 1) return;
-      setAuthenticatedUser(socket, user);
-      const attempt = beginReconnect(user.profileId);
-      socket.once('close', attempt.finish);
-      socket.once('error', attempt.finish);
-      const current = () => attempt.current() && socket.readyState === 1 && getAuthenticatedUser(socket) === user;
+    async function admit(admission: Admission) {
+      const { user } = admission;
       try {
-        const player = await reconnectRead(current, () => playersDb.getActivePlayerByProfileId(user.profileId));
-        if (player && current()) {
-          const reconnecting = hasPendingLeave(player.id);
-          await inRoomOrder(player.gameId, async () => {
-            // A queued leave may have committed while the upgrade was waiting.
-            const game = await reconnectRead(current, async () => {
-              const fresh = await gamesDb.getGameById(player.gameId);
-              if (!fresh) return null;
-              const seated = await playersDb.getPlayerById(player.id);
-              return seated?.gameId === fresh.id ? fresh : null;
-            });
-            if (!game || !current()) return;
-            const wasPending = cancelPendingLeave(player.id);
-            registerConnection(socket, player.id, game.id);
-            app.log.info({ gameId: game.id, playerId: player.id }, '[WS /ws] player reconnected');
-            if (wasPending || reconnecting) {
-              const reconnectedNotice: ServerMessage = { type: 'player_reconnected', playerId: player.id };
-              broadcastToGame(game.id, reconnectedNotice);
-            }
-            await publishGameState(game.id, game);
-          });
-        }
-        if (!current()) {
-          if (socket.readyState === 1) socket.close(1000, 'Superseded connection');
-          return;
-        }
-      } finally {
-        socket.off('close', attempt.finish);
-        socket.off('error', attempt.finish);
-        attempt.finish();
-      }
+        if (!await authenticateProfile(user.profileId, user.name)) return refuse();
 
-      // Auth and reconnect complete — replay buffered messages in order
-      for (const buffered of pendingMessages) {
-        await handleMessage(socket, buffered.toString(), app.log);
+        if (socket.readyState !== 1) return;
+        setAuthenticatedUser(socket, user);
+        const attempt = beginReconnect(reconnectKey(user));
+        socket.once('close', attempt.finish);
+        socket.once('error', attempt.finish);
+        const current = () => attempt.current() && socket.readyState === 1
+          && getAuthenticatedUser(socket) === user && mayStillAct(user);
+        try {
+          const player = await reconnectRead(current, () => findSeat(admission));
+          // A page showing a room admits only its own seat there.
+          if (!player && admission.joinCode && current()) {
+            socket.close(SOCKET_CLOSE.mismatch, 'Not seated in this room');
+            return;
+          }
+          if (player && current()) {
+            const reconnecting = hasPendingLeave(player.id);
+            await inRoomOrder(player.gameId, async () => {
+              // A queued leave may have committed while the upgrade was waiting.
+              const game = await reconnectRead(current, async () => {
+                const fresh = await gamesDb.getGameById(player.gameId);
+                if (!fresh) return null;
+                const seated = await playersDb.getPlayerById(player.id);
+                return seated?.gameId === fresh.id ? fresh : null;
+              });
+              if (!game || !current()) return;
+              const wasPending = cancelPendingLeave(player.id);
+              registerConnection(socket, player.id, game.id);
+              app.log.info({ gameId: game.id, playerId: player.id }, '[WS /ws] player reconnected');
+              if (wasPending || reconnecting) {
+                const reconnectedNotice: ServerMessage = { type: 'player_reconnected', playerId: player.id };
+                broadcastToGame(game.id, reconnectedNotice);
+              }
+              await publishGameState(game.id, game);
+            });
+          }
+          if (!current()) {
+            if (socket.readyState === 1) {
+              if (mayStillAct(user)) socket.close(1000, 'Superseded connection');
+              else refuse();
+            }
+            return;
+          }
+        } finally {
+          socket.off('close', attempt.finish);
+          socket.off('error', attempt.finish);
+          attempt.finish();
+        }
+
+        // The connection lasts as long as the session, not the ticket.
+        if (user.session) {
+          const expiry = setTimeout(
+            () => socket.close(SOCKET_CLOSE.unauthenticated, 'Session ended'),
+            user.session.expiresAt - Date.now(),
+          );
+          socket.once('close', () => clearTimeout(expiry));
+        }
+
+        // Auth and reconnect complete — replay buffered messages in order
+        for (const buffered of pendingMessages) {
+          await handleMessage(socket, buffered.toString(), app.log);
+        }
+        pendingMessages.length = 0;
+        authComplete = true;
+      } catch (err) {
+        app.log.error({ err }, '[WS /ws] upgrade error');
+        socket.close(4000, 'Internal error');
       }
-      pendingMessages.length = 0;
-      authComplete = true;
-    } catch (err) {
-      app.log.error({ err }, '[WS /ws] upgrade error');
-      socket.close(4000, 'Internal error');
     }
   });
 

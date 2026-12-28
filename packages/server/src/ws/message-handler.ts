@@ -1,10 +1,12 @@
 import type { WebSocket } from 'ws';
 import type { ClientMessage, Game, GameId, LobbyConfigValue, ServerMessage, Turn, Wire } from '@tabletop/shared';
-import { DEV_SEAT_SWITCH_CLOSE_CODE, isAvailableGameId } from '@tabletop/shared';
+import { DEV_SEAT_SWITCH_CLOSE_CODE, isAvailableGameId, SOCKET_CLOSE } from '@tabletop/shared';
 import * as engine from '../engine/game-engine.js';
 import * as gamesDb from '../db/games.js';
 import { sendFrame } from './socket-send.js';
 import * as connManager from './connection-manager.js';
+import type { AuthenticatedUser } from './auth.js';
+import { mayStillAct, reconnectKey } from '../auth/session-proof.js';
 import { inRoomOrder, roomExpiry } from './room-queue.js';
 import { clearRoomTimers, publishGameState, buildPlayerView } from './state-broadcaster.js';
 import { executeFlipAction, type FlipActionKind } from './flip-actions.js';
@@ -165,7 +167,8 @@ export async function handleMessage(socket: WebSocket, raw: string, log?: Action
   }
 
   const priorInfo = connManager.getConnectionInfo(socket);
-  const run = () => dispatch(socket, msg, priorInfo, log);
+  const user = connManager.getAuthenticatedUser(socket);
+  const run = () => dispatch(socket, msg, priorInfo, user, log);
   if (msg.type === 'join_game' || msg.type === 'create_game') {
     if (entering.has(socket)) return;
     entering.add(socket);
@@ -194,6 +197,7 @@ async function dispatch(
   socket: WebSocket,
   msg: ClientMessage,
   priorInfo: ReturnType<typeof connManager.getConnectionInfo>,
+  user: AuthenticatedUser | undefined,
   log?: ActionLogger,
 ): Promise<void> {
   if (priorInfo && connManager.getConnectionInfo(socket) !== priorInfo) {
@@ -201,6 +205,12 @@ async function dispatch(
     // Honor that leave only during this socket's own unreclaimed grace period.
     if (msg.type !== 'leave_game' || !connManager.hasPendingLeave(priorInfo.playerId, socket)
       || connManager.getPlayerSocket(priorInfo.gameId, priorInfo.playerId)) return;
+  }
+  // Checked when the command runs, not when it arrived: it may have waited.
+  if (!maySend(socket, user, msg.type)) return;
+  if (user?.devSeat && (msg.type === 'create_game' || msg.type === 'join_game')) {
+    sendError(socket, 'Not available for a dev seat');
+    return;
   }
   let actionResult: ActionResult = 'success';
 
@@ -331,6 +341,21 @@ async function dispatch(
   }
 }
 
+function isClosing(socket: WebSocket): boolean {
+  return socket.readyState === 2 || socket.readyState === 3;
+}
+
+// A departing page may close its socket before an explicit leave runs, so only
+// a leave is honoured from a closing one. Nothing is honoured once the session
+// has ended or the invitation changed.
+function maySend(socket: WebSocket, user: AuthenticatedUser | undefined, type: ClientMessage['type']): boolean {
+  if (user && !mayStillAct(user)) {
+    if (!isClosing(socket)) socket.close(SOCKET_CLOSE.unauthenticated, 'Session ended');
+    return false;
+  }
+  return type === 'leave_game' || !isClosing(socket);
+}
+
 async function handleCreateGame(socket: WebSocket, _playerName: string, gameType: GameId, maxPlayers: number): Promise<void> {
   // The application-level gate: a client-controlled value is about to reach
   // a DB column, and the #324 CHECK constraint is only the backstop, not
@@ -390,6 +415,8 @@ async function handleJoinGame(socket: WebSocket, joinCode: string, _playerName: 
 
 async function joinRoom(socket: WebSocket, joinCode: string): Promise<void> {
   const user = getAuthenticatedUser(socket);
+  // Waited in a second room's queue since the first check.
+  if (!maySend(socket, user, 'join_game')) return;
   const { game, player, players } = await engine.joinGame(joinCode, user.name, user.profileId);
   connManager.registerConnection(socket, player.id, game.id);
 
@@ -752,7 +779,8 @@ export const FLIP_DEV_TURN_TIMEOUT_MS = Number(process.env.FLIP_DEV_TURN_TIMEOUT
  */
 export function handleDisconnect(socket: WebSocket, closeCode?: number, log?: ActionLogger): void {
   const info = connManager.getConnectionInfo(socket);
-  const owner = { socket, profileId: connManager.getAuthenticatedUser(socket)?.profileId };
+  const user = connManager.getAuthenticatedUser(socket);
+  const owner = { socket, profileId: user && reconnectKey(user) };
   connManager.removeConnection(socket);
   if (!info || connManager.getPlayerSocket(info.gameId, info.playerId)) return;
 

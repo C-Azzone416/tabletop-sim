@@ -115,7 +115,8 @@ describe("DevLoader — Flip seed UI (#384)", () => {
     const body = JSON.parse((seedCall![1] as RequestInit).body as string);
     expect(body).toEqual({ gameType: "flip", playerCount: 5, scenario: "flip7-ready" });
 
-    expect(mockSignIn).toHaveBeenCalledWith("credentials", { name: "Dev", redirect: false });
+    // A dev seat is opened from the URL: nobody is signed in by name.
+    expect(mockSignIn).not.toHaveBeenCalled();
     const pushedUrl = mockPush.mock.calls[0][0] as string;
     expect(pushedUrl).toContain("/game/ABC123");
     expect(pushedUrl).toContain(
