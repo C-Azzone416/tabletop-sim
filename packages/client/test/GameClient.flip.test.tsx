@@ -99,6 +99,122 @@ describe("GameClient — Flip rendering (#383)", () => {
     delete process.env.NEXT_PUBLIC_ENABLE_DEV_TOOLS;
   });
 
+  const waitingFlip = (seats: number, ready = seats) => ({
+    type: "game_state",
+    game: makeGame({ gameType: "flip", status: "waiting", captainId: "p1", maxPlayers: 5 }),
+    localPlayerId: "p1",
+    players: Array.from({ length: seats }, (_, i) =>
+      makePlayer({ id: `p${i + 1}`, seatOrder: i, ready: i < ready }),
+    ),
+    flip: null,
+    lobbyConfig: null,
+  });
+
+  it("waits for three ready Flip players without requiring a full five-seat room", () => {
+    render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+    act(() => vi.advanceTimersByTime(0));
+    const ws = getWs();
+    const start = () => screen.getByRole("button", { name: "Start Game" });
+    for (const seats of [1, 2]) {
+      act(() => ws.simulateMessage(waitingFlip(seats)));
+      expect(start()).toBeDisabled();
+      expect(screen.getByText("Flip needs at least 3 players.")).toBeInTheDocument();
+    }
+    act(() => ws.simulateMessage(waitingFlip(3, 2)));
+    expect(start()).toBeDisabled();
+    expect(screen.queryByText("Flip needs at least 3 players.")).not.toBeInTheDocument();
+    act(() => ws.simulateMessage(waitingFlip(3)));
+    expect(start()).toBeEnabled();
+    fireEvent.click(start());
+    expect(ws.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "start_game" }));
+    expect(screen.getByRole("button", { name: "Starting..." })).toBeDisabled();
+  });
+
+  it("asks a ready guest to wait for a third player before the host can start", () => {
+    render(<GameClient joinCode="ABC123" profileId="p2" playerName="Bob" />);
+    act(() => vi.advanceTimersByTime(0));
+    const ws = getWs();
+    act(() => ws.simulateMessage({ ...waitingFlip(2), localPlayerId: "p2" }));
+    expect(screen.getByText("Flip needs at least 3 players.")).toBeInTheDocument();
+    expect(screen.queryByText(/Waiting for the host/)).not.toBeInTheDocument();
+    act(() => ws.simulateMessage({ ...waitingFlip(3), localPlayerId: "p2" }));
+    expect(screen.getByText(/Waiting for the host/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Start Game" })).not.toBeInTheDocument();
+  });
+
+  it("lets a Flip host retry after a player leaves during Start", () => {
+    render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+    act(() => vi.advanceTimersByTime(0));
+    const ws = getWs();
+    act(() => ws.simulateMessage(waitingFlip(3)));
+    fireEvent.click(screen.getByRole("button", { name: "Start Game" }));
+    act(() => {
+      ws.simulateMessage({ type: "player_left", playerId: "p3", playerName: "Cara", gameEnded: false });
+      ws.simulateMessage({ type: "error", message: "Need at least 3 players" });
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("Need at least 3 players");
+    expect(screen.getByRole("button", { name: "Start Game" })).toBeDisabled();
+    act(() => ws.simulateMessage(waitingFlip(3)));
+    fireEvent.click(screen.getByRole("button", { name: "Start Game" }));
+    expect(ws.send.mock.calls.filter(([msg]) => JSON.parse(msg).type === "start_game")).toHaveLength(2);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keeps one Start pending when another player joins and readies before the reply", () => {
+    render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+    act(() => vi.advanceTimersByTime(0));
+    const ws = getWs();
+    const initial = waitingFlip(3);
+    act(() => ws.simulateMessage(initial));
+    fireEvent.click(screen.getByRole("button", { name: "Start Game" }));
+
+    act(() => ws.simulateMessage({ type: "player_left", playerId: "p3", playerName: "Cara", gameEnded: false }));
+    expect(screen.getByText("Flip needs at least 3 players.")).toBeInTheDocument();
+    const guest = makePlayer({ id: "p4", name: "Dan", seatOrder: 2, ready: false });
+    act(() => ws.simulateMessage({ type: "player_joined", player: guest }));
+    act(() => ws.simulateMessage({
+      type: "players_updated",
+      players: [...initial.players.slice(0, 2), { ...guest, ready: true }],
+    }));
+
+    const pending = screen.getByRole("button", { name: "Starting..." });
+    expect(pending).toBeDisabled();
+    fireEvent.click(pending);
+    expect(ws.send.mock.calls.filter(([msg]) => JSON.parse(msg).type === "start_game")).toHaveLength(1);
+  });
+
+  it.each(["Need at least 3 players", "Not all players are ready"])(
+    "allows a retry when the roster refills in the same batch as %s",
+    (message) => {
+      render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+      act(() => vi.advanceTimersByTime(0));
+      const ws = getWs();
+      const initial = waitingFlip(3);
+      act(() => ws.simulateMessage(initial));
+      const start = () => screen.getByRole("button", { name: "Start Game" });
+      fireEvent.click(start());
+
+      const guest = makePlayer({ id: "p4", name: "Dan", seatOrder: 2, ready: false });
+      act(() => {
+        ws.simulateMessage({ type: "player_left", playerId: "p3", playerName: "Cara", gameEnded: false });
+        if (message === "Need at least 3 players") ws.simulateMessage({ type: "error", message });
+        ws.simulateMessage({ type: "player_joined", player: guest });
+        if (message === "Not all players are ready") ws.simulateMessage({ type: "error", message });
+      });
+      expect(screen.getByRole("alert")).toHaveTextContent(message);
+      expect(start()).toBeDisabled();
+      act(() => ws.simulateMessage({
+        type: "players_updated",
+        players: [...initial.players.slice(0, 2), { ...guest, ready: true }],
+      }));
+      expect(start()).toBeEnabled();
+      fireEvent.click(start());
+      expect(ws.send.mock.calls.filter(([msg]) => JSON.parse(msg).type === "start_game")).toHaveLength(2);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Starting..." })).toBeDisabled();
+    },
+  );
+
   it("renders the Flip table, not the Wire Game board, for an active flip game", () => {
     render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
     act(() => vi.advanceTimersByTime(0));

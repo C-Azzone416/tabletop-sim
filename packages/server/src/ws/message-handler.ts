@@ -298,10 +298,8 @@ async function dispatch(
       'Only the player who flipped the card may choose its target',
       'A Freeze target is awaited', 'A Flip 3 target is awaited',
       'That player is not a legal target', 'Not a Flip game',
-      // #402 — a host whose lobby is over Flip's seat cap needs to know why
-      // Start did nothing. 'Need at least 2 players' is already listed above
-      // and covers Flip's minimum too.
-      'Flip seats at most 5 players',
+      // The roster may change between the host clicking Start and validation.
+      'Need at least 3 players', 'Flip seats at most 5 players',
       'This game has no Flip state',
       'a round cannot be started right now', 'only the dealer can start the round',
       'Dual cut already pending', 'Cannot target your own wire with dual cut',
