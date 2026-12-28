@@ -391,6 +391,18 @@ describe("message-handler", () => {
       expect(mockStateBroadcaster.publishGameState).not.toHaveBeenCalled();
     });
 
+    it("reports the Flip minimum if a third player left just before Start", async () => {
+      const ws = mockSocket();
+      mockConnManager.getConnectionInfo.mockReturnValue({ playerId: "p0", gameId: "g1" });
+      mockGamesDb.getGameById.mockResolvedValue(makeGame({ id: "g1", gameType: "flip" }));
+      mockEngine.startFlipRoom.mockRejectedValueOnce(new Error("Need at least 3 players"));
+
+      await handleMessage(ws, JSON.stringify({ type: "start_game" }));
+
+      expect(lastSent(ws)).toEqual({ type: "error", message: "Need at least 3 players" });
+      expect(mockStateBroadcaster.publishGameState).not.toHaveBeenCalled();
+    });
+
     it("names the seat-cap rejection instead of collapsing it to Internal error", async () => {
       const ws = mockSocket();
       mockConnManager.getConnectionInfo.mockReturnValue({ playerId: "p0", gameId: "g1" });

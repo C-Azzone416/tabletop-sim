@@ -86,7 +86,6 @@ export function Lobby({
   // once it has, this is always the room's own persisted count, never a
   // registry lookup.
   const maxPlayers = roomMaxPlayers ?? 4;
-  const canStart = players.length >= 1 && players.length <= maxPlayers && allPlayersReady;
   const [isStarting, setIsStarting] = useState(false);
 
   // #438 — a Wire Game default for the same brief pre-load window
@@ -113,6 +112,13 @@ export function Lobby({
   // correctly the first time a real slot resolves.
   const configContext = { highestUnlocked };
   const slot = resolveLobbyConfigSlot(gameType);
+  const minimum = slot ? (slot.minPlayersToStart ?? registryEntry?.minPlayers ?? 1) : 1;
+  const tooFew = players.length < minimum;
+  const canStart = !tooFew && players.length <= maxPlayers && allPlayersReady;
+  // A departure can invalidate a start while the host is waiting for the server.
+  // Let the host retry when the table fills again.
+  if (isStarting && tooFew) setIsStarting(false);
+
   const [config, setConfig] = useState<unknown>(() =>
     slot?.createDefaultConfig(configContext),
   );
@@ -179,7 +185,7 @@ export function Lobby({
   const ConfigPanel = slot?.Panel;
 
   const handleStartGame = () => {
-    if (isStarting || !slot) return;
+    if (isStarting || !slot || !canStart) return;
     setIsStarting(true);
     onStartGame(slot.toStartArg(effectiveConfig));
   };
@@ -319,6 +325,12 @@ export function Lobby({
           </button>
         )}
 
+        {slot && tooFew && registryEntry && isLocalPlayerReady && (
+          <p role="status" className="text-sm text-ink-muted">
+            {registryEntry.displayName} needs at least {minimum} players.
+          </p>
+        )}
+
         {isCaptain && isLocalPlayerReady && (
           <button
             onClick={handleStartGame}
@@ -335,7 +347,7 @@ export function Lobby({
           </p>
         )}
 
-        {isLocalPlayerReady && allPlayersReady && !isCaptain && (
+        {isLocalPlayerReady && canStart && !isCaptain && (
           <p className="text-sm text-ink-muted">
             Waiting for the host to start the game...
           </p>

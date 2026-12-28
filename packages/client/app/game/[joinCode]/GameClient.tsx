@@ -312,7 +312,8 @@ export function GameClient({
           onChangePlayerCount={(count) => send({ type: "update_player_count", maxPlayers: count })}
           lobbyConfig={state.lobbyConfig}
           onConfigChange={(config) => send({ type: "update_lobby_config", config })}
-          onStartGame={(startArg) =>
+          onStartGame={(startArg) => {
+            clearError();
             // #319: Wire Game's config slot returns its mission as a number,
             // which is the existing start_game shape — unchanged by the slot
             // refactor. `start_game` carries no per-game config field yet, so
@@ -321,8 +322,8 @@ export function GameClient({
             send({
               type: "start_game",
               mission: typeof startArg === "number" ? startArg : undefined,
-            })
-          }
+            });
+          }}
           highestUnlocked={highestUnlocked}
           gameType={readRoomGameType(state.game)}
           maxPlayers={state.game?.maxPlayers ?? null}

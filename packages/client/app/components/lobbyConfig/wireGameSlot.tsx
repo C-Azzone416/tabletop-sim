@@ -40,6 +40,8 @@ export function WireGameConfigPanel({
 
 export const wireGameConfigSlot = defineLobbyConfigSlot<WireGameConfig>({
   gameId: WIRE_GAME_ID,
+  // Wire allows a smaller group to start a mission in a three-to-five seat room.
+  minPlayersToStart: 1,
   title: "Select Mission",
   // Mission 1 was the lobby's hardcoded initial selection before #319.
   createDefaultConfig: () => ({ mission: 1 }),

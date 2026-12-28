@@ -53,6 +53,8 @@ export type LobbyStartArg = number | Record<string, unknown>;
 export interface LobbyConfigSlot<C> {
   /** Registry id, matching the room's `game_type`. */
   gameId: string;
+  /** Override only when a game can start below its minimum host capacity. */
+  minPlayersToStart?: number;
   /** Heading rendered above the panel. */
   title: string;
   createDefaultConfig: (context: LobbyConfigContext) => C;
