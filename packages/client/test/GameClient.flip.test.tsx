@@ -160,6 +160,29 @@ describe("GameClient — Flip rendering (#383)", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  it("keeps one Start pending when another player joins and readies before the reply", () => {
+    render(<GameClient joinCode="ABC123" profileId="p1" playerName="Alice" />);
+    act(() => vi.advanceTimersByTime(0));
+    const ws = getWs();
+    const initial = waitingFlip(3);
+    act(() => ws.simulateMessage(initial));
+    fireEvent.click(screen.getByRole("button", { name: "Start Game" }));
+
+    act(() => ws.simulateMessage({ type: "player_left", playerId: "p3", playerName: "Cara", gameEnded: false }));
+    expect(screen.getByText("Flip needs at least 3 players.")).toBeInTheDocument();
+    const guest = makePlayer({ id: "p4", name: "Dan", seatOrder: 2, ready: false });
+    act(() => ws.simulateMessage({ type: "player_joined", player: guest }));
+    act(() => ws.simulateMessage({
+      type: "players_updated",
+      players: [...initial.players.slice(0, 2), { ...guest, ready: true }],
+    }));
+
+    const pending = screen.getByRole("button", { name: "Starting..." });
+    expect(pending).toBeDisabled();
+    fireEvent.click(pending);
+    expect(ws.send.mock.calls.filter(([msg]) => JSON.parse(msg).type === "start_game")).toHaveLength(1);
+  });
+
   it.each(["Need at least 3 players", "Not all players are ready"])(
     "allows a retry when the roster refills in the same batch as %s",
     (message) => {

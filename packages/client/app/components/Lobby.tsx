@@ -118,9 +118,9 @@ export function Lobby({
   const minimum = slot ? (slot.minPlayersToStart ?? registryEntry?.minPlayers ?? 1) : 1;
   const tooFew = players.length < minimum;
   const canStart = !tooFew && players.length <= maxPlayers && allPlayersReady;
-  // A replacement can arrive in the same render as the rejection. In that
-  // case the room never renders below the minimum, but Start still needs a retry.
-  if (isStarting && (tooFew || startRejected)) setIsStarting(false);
+  // A roster update can arrive before the reply, even when Start succeeds.
+  // Wait for an actual rejection before allowing a retry.
+  if (isStarting && startRejected) setIsStarting(false);
 
   const [config, setConfig] = useState<unknown>(() =>
     slot?.createDefaultConfig(configContext),
