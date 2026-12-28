@@ -15,6 +15,8 @@ interface LobbyProps {
   captainId: string | null;
   onReady: () => void;
   onStartGame: (startArg: LobbyStartArg) => void;
+  /** A start request was rejected because the roster changed. */
+  startRejected?: boolean;
   /**
    * #451/#430 — leaving the lobby frees a seat, so this sends `leave_game`
    * (not a plain route change) before GameClient navigates away. The only
@@ -68,6 +70,7 @@ export function Lobby({
   captainId,
   onReady,
   onStartGame,
+  startRejected = false,
   onLeave,
   onChangePlayerCount,
   highestUnlocked,
@@ -115,9 +118,9 @@ export function Lobby({
   const minimum = slot ? (slot.minPlayersToStart ?? registryEntry?.minPlayers ?? 1) : 1;
   const tooFew = players.length < minimum;
   const canStart = !tooFew && players.length <= maxPlayers && allPlayersReady;
-  // A departure can invalidate a start while the host is waiting for the server.
-  // Let the host retry when the table fills again.
-  if (isStarting && tooFew) setIsStarting(false);
+  // A replacement can arrive in the same render as the rejection. In that
+  // case the room never renders below the minimum, but Start still needs a retry.
+  if (isStarting && (tooFew || startRejected)) setIsStarting(false);
 
   const [config, setConfig] = useState<unknown>(() =>
     slot?.createDefaultConfig(configContext),

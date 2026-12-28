@@ -312,6 +312,9 @@ export function GameClient({
           onChangePlayerCount={(count) => send({ type: "update_player_count", maxPlayers: count })}
           lobbyConfig={state.lobbyConfig}
           onConfigChange={(config) => send({ type: "update_lobby_config", config })}
+          startRejected={
+            state.error === "Need at least 3 players" || state.error === "Not all players are ready"
+          }
           onStartGame={(startArg) => {
             clearError();
             // #319: Wire Game's config slot returns its mission as a number,
