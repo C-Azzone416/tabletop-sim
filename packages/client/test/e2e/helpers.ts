@@ -16,14 +16,14 @@ let signedUp = 0;
  * Returns the exact name used, since callers need it to assert on player
  * lists elsewhere in the lobby.
  */
-export async function signInAsNewPlayer(page: Page, _role: string): Promise<string> {
+export async function signInAsNewPlayer(page: Page, role: string): Promise<string> {
   const name = invitedName(test.info().workerIndex, signedUp++);
   await page.goto(BASE_URL);
   await page.getByRole("button", { name: "Join" }).click();
   await page.getByPlaceholder("Choose your name").fill(name);
   await page.getByPlaceholder("Your passphrase").fill(process.env.E2E_PASSPHRASE ?? "");
   await page.getByRole("button", { name: "Enter the Room" }).click();
-  await expect(page.getByText("Playing as")).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText("Playing as"), `sign-in for the ${role} player`).toBeVisible({ timeout: 10_000 });
   return name;
 }
 

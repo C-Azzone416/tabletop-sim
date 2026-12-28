@@ -63,6 +63,25 @@ describe("POST /api/game-ticket", () => {
     expect((await POST(request())).status).toBe(expected);
   });
 
+  // Unmocked: the cookie name and key derivation must match what sign-in writes.
+  it.each(["authjs.session-token", "__Secure-authjs.session-token"])(
+    "reads the session from the real encrypted %s cookie",
+    async (cookie) => {
+      const actual = await vi.importActual<typeof import("next-auth/jwt")>("next-auth/jwt");
+      mockGetToken.mockImplementation(actual.getToken);
+      vi.stubEnv("AUTH_SECRET", "made-up-test-secret-made-up-test-secret");
+      const value = await actual.encode({ token: live, secret: process.env.AUTH_SECRET!, salt: cookie });
+
+      const res = await POST(new Request("http://localhost:3000/api/game-ticket", {
+        method: "POST",
+        headers: { cookie: `${cookie}=${value}` },
+      }));
+
+      expect(res.status).toBe(200);
+      expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe("Bearer made-up-session");
+    },
+  );
+
   it("answers 502 when the server cannot be reached", async () => {
     fetchMock.mockRejectedValue(new Error("unreachable"));
     expect((await POST(request())).status).toBe(502);
