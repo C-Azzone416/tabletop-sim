@@ -1,27 +1,30 @@
-import { request, expect, type Browser, type BrowserContext, type Page, type Locator } from "@playwright/test";
+import { request, expect, test, type Browser, type BrowserContext, type Page, type Locator } from "@playwright/test";
+import { invitedName } from "./invitations";
 
 export const API_URL = process.env.E2E_API_URL ?? "http://localhost:3001";
 export const BASE_URL = process.env.E2E_BASE_URL ?? "http://localhost:3000";
 
+let signedUp = 0;
+
 /**
- * Drives the real credentials sign-in on the landing page (#309's room-entry
- * flow needs a genuine session, not the /dev/seed backdoor every other E2E
- * spec uses) — click Join, type a name, submit, and wait for the
- * authenticated landing to render. Suffixes `name` with a short random tag
- * so concurrent runs (this repo's shared-machine reality) never collide on
- * the same profile.
+ * Drives the real sign-in form on the landing page (#309's room-entry flow
+ * needs a genuine session, not the /dev/seed backdoor every other E2E spec
+ * uses) — click Join, enter an invited name and its passphrase, and wait for
+ * the authenticated landing to render. Each call takes a name nobody else in
+ * this run has used (see invitations.ts).
  *
  * Returns the exact name used, since callers need it to assert on player
  * lists elsewhere in the lobby.
  */
-export async function signInAsNewPlayer(page: Page, name: string): Promise<string> {
-  const uniqueName = `${name}${Math.random().toString(36).slice(2, 7)}`;
+export async function signInAsNewPlayer(page: Page, _role: string): Promise<string> {
+  const name = invitedName(test.info().workerIndex, signedUp++);
   await page.goto(BASE_URL);
   await page.getByRole("button", { name: "Join" }).click();
-  await page.getByPlaceholder("Choose your name").fill(uniqueName);
+  await page.getByPlaceholder("Choose your name").fill(name);
+  await page.getByPlaceholder("Your passphrase").fill(process.env.E2E_PASSPHRASE ?? "");
   await page.getByRole("button", { name: "Enter the Room" }).click();
   await expect(page.getByText("Playing as")).toBeVisible({ timeout: 10_000 });
-  return uniqueName;
+  return name;
 }
 
 /** Extracts the 6-character join code from a /game/:joinCode URL. */

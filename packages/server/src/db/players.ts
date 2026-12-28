@@ -28,6 +28,17 @@ export async function getActivePlayerByProfileId(profileId: string): Promise<Pla
   return rows[0] ? mapPlayer(rows[0]) : null;
 }
 
+/** This profile's seat in one particular room, or null. */
+export async function getSeatByProfileAndJoinCode(profileId: string, joinCode: string): Promise<Player | null> {
+  const rows = await sql`
+    SELECT p.* FROM players p
+    JOIN games g ON g.id = p.game_id
+    WHERE p.profile_id = ${profileId} AND g.join_code = ${joinCode}
+    LIMIT 1
+  `;
+  return rows[0] ? mapPlayer(rows[0]) : null;
+}
+
 // #170 — profile ids of every seated player, for mission-outcome recording
 // at game over. Kept out of the Player type / game_state broadcasts on
 // purpose: profileId is the WS auth handle, so exposing other players' ids

@@ -37,6 +37,17 @@ NEXT_PUBLIC_ENABLE_DEV_TOOLS=true
 
 Both `.env.local` files are gitignored.
 
+## Signing in locally
+
+Signing in needs an invitation, even locally. In `packages/server/.env.local` set:
+
+```
+GAME_SESSION_SECRET=   # paste the output of: openssl rand -hex 32
+PLAYER_INVITATIONS=    # paste the value printed by: node scripts/player-invitations.mjs
+```
+
+Use made-up names, and keep these values and the passphrases out of the repository. See `docs/access-control.md`. `/dev` seats need neither.
+
 ## Pre-launch access gate (#252)
 
 The server rejects requests that don't carry a shared secret, and restricts profile creation to an invite allow-list — see `docs/access-control.md` for the full design. Both are **off by default in local dev**: leave `API_ACCESS_KEY` / `PROFILE_ALLOWLIST` unset in `packages/server/.env.local` and the app behaves exactly as before, no extra setup needed.
@@ -52,7 +63,7 @@ PROFILE_ALLOWLIST=Dev,Alice,Bob,Carol
 NEXT_PUBLIC_API_ACCESS_KEY=dev-local-key
 ```
 
-`/dev/*` routes are still separately gated by `ENABLE_DEV_SEED` — the dev-seed profiles (Dev/Alice/Bob/Carol) are created directly against the database and never go through `POST /profiles`, so they're unaffected by `PROFILE_ALLOWLIST` either way. Only sign-in (`POST /profiles`, via `auth.ts`) checks the allow-list.
+`/dev/*` routes are still separately gated by `ENABLE_DEV_SEED` — the dev-seed profiles (Dev/Alice/Bob/Carol) are created directly against the database and never go through `POST /profiles`, so they're unaffected by `PROFILE_ALLOWLIST` either way. Only sign-in (`POST /profiles`, via `auth.ts`) checks the invitation and the allow-list.
 
 **In production, both are required** — `buildApp()` refuses to start without them when `NODE_ENV=production`.
 
@@ -77,7 +88,7 @@ Once the dev environment is running, visit:
 http://localhost:3000/dev
 ```
 
-This seeds a game, signs you in as "Dev", and redirects straight to an active game — no sign-in form or lobby needed.
+This seeds a game and opens the "Dev" seat in it — no sign-in form or lobby needed. It does not sign you in, so these seats cannot create or join other rooms.
 
 ## Running tests
 
@@ -109,6 +120,8 @@ ENABLE_DEV_SEED=true \
 CI=1 \
 npx playwright test
 ```
+
+`playwright.config.ts` makes up its own invitations and session secret for each run, so none need setting. Traces are off because they would record what was typed.
 
 `playwright.config.ts` always starts its own server + client processes — it never reuses whatever is already listening on 3000/3001 (fixed by #261; that used to be silent, shared-machine-hostile behavior). **This means two agents/sessions can't both run the suite against the default ports at the same time** — the second one will fail loudly with a port-already-in-use error from the process it tries to start, not a confusing empty game lobby.
 

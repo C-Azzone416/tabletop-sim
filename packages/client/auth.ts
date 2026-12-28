@@ -1,6 +1,8 @@
 import NextAuth from "next-auth";
 import Credentials from "next-auth/providers/credentials";
-import { SERVER_URL, apiHeaders } from "./app/lib/serverApi";
+import { isSupportedName, MAX_PASSPHRASE_LENGTH, PROOF_LIFETIME_SECONDS } from "@tabletop/shared";
+import { apiHeaders } from "./app/lib/serverApi";
+import { gameServerUrl } from "./app/lib/gameServer";
 
 export const { handlers, signIn, signOut, auth } = NextAuth({
   providers: [
@@ -8,44 +10,61 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       name: "Player Name",
       credentials: {
         name: { label: "Name", type: "text", placeholder: "Enter your name" },
+        passphrase: { label: "Passphrase", type: "password" },
       },
       async authorize(credentials) {
-        const name =
-          typeof credentials?.name === "string"
-            ? credentials.name.trim()
-            : null;
-        if (!name || name.length === 0 || name.length > 20) {
+        // Both are used exactly as typed: invitations are matched exactly.
+        const name = credentials?.name;
+        const passphrase = credentials?.passphrase;
+        if (!isSupportedName(name)) return null;
+        if (
+          typeof passphrase !== "string" ||
+          !passphrase ||
+          passphrase.length > MAX_PASSPHRASE_LENGTH
+        ) {
           return null;
         }
-        // Find or create a stable profile via the server
-        let res: Response;
+        const server = gameServerUrl();
+        if (!server) return null;
+        // The game server verifies the invitation and finds or creates the profile.
         try {
-          res = await fetch(`${SERVER_URL}/profiles`, {
+          const res = await fetch(`${server}/profiles`, {
             method: "POST",
             headers: apiHeaders({ "Content-Type": "application/json" }),
-            body: JSON.stringify({ name }),
+            body: JSON.stringify({ name, passphrase }),
+            redirect: "error",
           });
+          if (!res.ok) return null;
+          const { profile, session } = await res.json();
+          if (!session?.token) return null;
+          return {
+            id: profile.id,
+            name: profile.name,
+            gameSession: session.token,
+            gameSessionExpiresAt: session.expiresAt,
+          };
         } catch {
           return null;
         }
-        if (!res.ok) {
-          return null;
-        }
-        const { profile } = await res.json();
-        return {
-          id: profile.id,
-          name: profile.name,
-        };
       },
     }),
   ],
   callbacks: {
     jwt({ token, user }) {
       if (user?.id) {
+        const { gameSession, gameSessionExpiresAt } = user as {
+          gameSession?: string;
+          gameSessionExpiresAt?: number;
+        };
         token.sub = user.id;
+        token.gameSession = gameSession;
+        token.gameSessionExpiresAt = gameSessionExpiresAt;
       }
+      // A cookie with no live game session is not signed in.
+      if (!token.gameSession || Date.now() >= Number(token.gameSessionExpiresAt)) return null;
       return token;
     },
+    // Only the profile id reaches the browser, never the game session.
     session({ session, token }) {
       if (session.user && token.sub) {
         session.user.id = token.sub;
@@ -79,5 +98,6 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
   },
   session: {
     strategy: "jwt",
+    maxAge: PROOF_LIFETIME_SECONDS["player-session"],
   },
 });

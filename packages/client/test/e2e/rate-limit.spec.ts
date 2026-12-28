@@ -41,10 +41,8 @@ test.describe("POST /profiles rate limiting (#264, #486)", () => {
     let rateLimitedResponse: { status: number; body: unknown } | null = null;
 
     for (let i = 0; i < RATE_LIMIT_MAX + 1; i++) {
-      // Profile names are capped at 20 chars (#264/#252) — kept short so a
-      // three-digit `i` (this loop runs past 100 for a raised E2E limit)
-      // never accidentally trips THAT validation instead of the rate
-      // limiter this test is actually probing.
+      // No passphrase, so the server answers 400 without any hashing work:
+      // the limiter counts every request, whatever its outcome.
       const res = await ctx.post("/profiles", {
         data: { name: `RL${i}${Math.random().toString(36).slice(2, 6)}` },
       });
@@ -52,7 +50,7 @@ test.describe("POST /profiles rate limiting (#264, #486)", () => {
         rateLimitedResponse = { status: res.status(), body: await res.json() };
         break;
       }
-      expect(res.ok(), `request ${i} should succeed while under the limit`).toBe(true);
+      expect(res.status(), `request ${i} should reach the handler while under the limit`).toBe(400);
       successCount++;
     }
 
@@ -84,6 +82,6 @@ test.describe("POST /profiles rate limiting (#264, #486)", () => {
     const res = await freshCtx.post("/profiles", {
       data: { name: `FreshProbe${Math.random().toString(36).slice(2, 7)}` },
     });
-    expect(res.ok()).toBe(true);
+    expect(res.status()).toBe(400);
   });
 });

@@ -15,8 +15,11 @@ interface PageProps {
 export default async function GamePage({ params, searchParams }: PageProps) {
   const isDev = process.env.NEXT_PUBLIC_ENABLE_DEV_TOOLS === "true";
   const [{ joinCode }, resolvedSearch, session] = await Promise.all([params, searchParams, auth()]);
-  const profileId = session?.user?.id ?? (isDev ? resolvedSearch.profileId : undefined) ?? "";
-  const playerName = session?.user?.name ?? (isDev ? resolvedSearch.playerName : undefined) ?? "";
+  // Dev tooling names a seat in the URL. The server allows that only for seats
+  // of dev-seeded games, outside production.
+  const devSeat = isDev && !!resolvedSearch.profileId;
+  const profileId = (devSeat ? resolvedSearch.profileId : session?.user?.id) ?? "";
+  const playerName = (devSeat ? resolvedSearch.playerName : session?.user?.name) ?? "";
   const seatOptions = isDev ? parseSeatOptions(resolvedSearch.seatOptions) : [];
   // #410: undefined leaves GameClient's own default (on for dev-seeded
   // games) untouched — this only exists so a driven client (the E2E suite)
@@ -32,6 +35,7 @@ export default async function GamePage({ params, searchParams }: PageProps) {
       playerName={playerName}
       seatOptions={seatOptions}
       initialFollowActingSeat={initialFollowActingSeat}
+      devSeat={devSeat}
     />
   );
 }

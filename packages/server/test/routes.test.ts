@@ -68,8 +68,15 @@ vi.mock("../src/ws/connection-manager.js", () => ({
 }));
 
 vi.mock("../src/ws/auth.js", () => ({
-  authenticateUpgrade: vi.fn().mockResolvedValue(null),
   authenticateProfile: vi.fn().mockResolvedValue(null),
+}));
+
+// The verifier has its own tests; here every invitation is good unless a test
+// says otherwise.
+vi.mock("../src/auth/invitations.js", () => ({
+  verifyInvitation: vi.fn(),
+  currentRevision: vi.fn(),
+  InvitationConfigError: class InvitationConfigError extends Error {},
 }));
 
 vi.mock("../src/ws/message-handler.js", () => ({
@@ -116,7 +123,9 @@ import * as migrationsDb from "../src/db/migrations.js";
 import * as outcomesDb from "../src/db/outcomes.js";
 import * as wsAuth from "../src/ws/auth.js";
 import * as flipGamesDb from "../src/db/flip-games.js";
+import * as invitations from "../src/auth/invitations.js";
 import { buildApp } from "../src/app.js";
+import { sessionTokenFor, stubSessionSecret, ticketFor } from "./session-helpers.js";
 
 const mockProfilesDb = vi.mocked(profilesDb);
 const mockPlayersDb = vi.mocked(playersDb);
@@ -128,6 +137,9 @@ const mockStateBroadcaster = vi.mocked(stateBroadcaster);
 const mockMigrationsDb = vi.mocked(migrationsDb);
 const mockWsAuth = vi.mocked(wsAuth);
 const mockFlipGamesDb = vi.mocked(flipGamesDb);
+const mockInvitations = vi.mocked(invitations);
+
+const signedIn = () => ({ authorization: `Bearer ${ticketFor("prof-1", "Alice", "rev")}` });
 
 describe("routes", () => {
   let app: FastifyInstance;
@@ -135,11 +147,15 @@ describe("routes", () => {
   beforeEach(async () => {
     resetIds();
     vi.clearAllMocks();
+    stubSessionSecret();
+    mockInvitations.verifyInvitation.mockImplementation(async (name) => ({ name, revision: "rev" }));
+    mockInvitations.currentRevision.mockReturnValue("rev");
     app = await buildApp();
   });
 
   afterEach(async () => {
     await app.close();
+    vi.unstubAllEnvs();
   });
 
   describe("GET /health", () => {
@@ -193,11 +209,11 @@ describe("routes", () => {
       const res = await app.inject({
         method: "POST",
         url: "/profiles",
-        payload: { name: "Alice" },
+        payload: { name: "Alice", passphrase: "made-up" },
       });
 
       expect(res.statusCode).toBe(201);
-      expect(res.json()).toEqual({ profile });
+      expect(res.json()).toEqual({ profile, session: { token: expect.any(String), expiresAt: expect.any(Number) } });
       expect(mockProfilesDb.createProfile).toHaveBeenCalledWith("Alice");
     });
 
@@ -208,11 +224,11 @@ describe("routes", () => {
       const res = await app.inject({
         method: "POST",
         url: "/profiles",
-        payload: { name: "Alice" },
+        payload: { name: "Alice", passphrase: "made-up" },
       });
 
       expect(res.statusCode).toBe(200);
-      expect(res.json()).toEqual({ profile });
+      expect(res.json()).toEqual({ profile, session: expect.any(Object) });
       expect(mockProfilesDb.createProfile).not.toHaveBeenCalled();
     });
 
@@ -229,7 +245,7 @@ describe("routes", () => {
       const res = await app.inject({
         method: "POST",
         url: "/profiles",
-        payload: { name: "   " },
+        payload: { name: "   ", passphrase: "made-up" },
       });
       expect(res.statusCode).toBe(400);
     });
@@ -238,7 +254,7 @@ describe("routes", () => {
       const res = await app.inject({
         method: "POST",
         url: "/profiles",
-        payload: { name: "A".repeat(21) },
+        payload: { name: "A".repeat(21), passphrase: "made-up" },
       });
       expect(res.statusCode).toBe(400);
     });
@@ -249,7 +265,7 @@ describe("routes", () => {
       const res = await app.inject({
         method: "POST",
         url: "/profiles",
-        payload: { name: "Alice" },
+        payload: { name: "Alice", passphrase: "made-up" },
       });
       expect(res.statusCode).toBe(500);
       expect(res.json()).toEqual({ error: "Internal server error" });
@@ -277,8 +293,8 @@ describe("routes", () => {
         mockProfilesDb.getProfileByName.mockResolvedValue(null);
         mockProfilesDb.createProfile.mockImplementation(async (name: string) => makeProfile({ name }));
 
-        const first = await limitedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Alice" } });
-        const second = await limitedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Bob" } });
+        const first = await limitedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Alice", passphrase: "made-up" } });
+        const second = await limitedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Bob", passphrase: "made-up" } });
 
         expect(first.statusCode).toBe(201);
         expect(second.statusCode).toBe(201);
@@ -288,9 +304,9 @@ describe("routes", () => {
         mockProfilesDb.getProfileByName.mockResolvedValue(null);
         mockProfilesDb.createProfile.mockImplementation(async (name: string) => makeProfile({ name }));
 
-        await limitedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Alice" } });
-        await limitedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Bob" } });
-        const third = await limitedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Carol" } });
+        await limitedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Alice", passphrase: "made-up" } });
+        await limitedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Bob", passphrase: "made-up" } });
+        const third = await limitedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Carol", passphrase: "made-up" } });
 
         expect(third.statusCode).toBe(429);
         expect(third.json()).toEqual({ error: "Too many requests" });
@@ -308,17 +324,17 @@ describe("routes", () => {
         mockProfilesDb.getProfileByName.mockResolvedValue(null);
         mockProfilesDb.createProfile.mockImplementation(async (name: string) => makeProfile({ name }));
 
-        await limitedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Alice" } });
-        await limitedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Bob" } });
-        const third = await limitedApp.inject({ method: "POST", url: "/profiles", payload: { name: "AnyNameAtAll" } });
+        await limitedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Alice", passphrase: "made-up" } });
+        await limitedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Bob", passphrase: "made-up" } });
+        const third = await limitedApp.inject({ method: "POST", url: "/profiles", payload: { name: "AnyNameAtAll", passphrase: "made-up" } });
 
         expect(third.statusCode).toBe(429);
         expect(mockProfilesDb.getProfileByName).not.toHaveBeenCalledWith("AnyNameAtAll");
       });
 
       it("does not rate-limit other routes", async () => {
-        await limitedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Alice" } });
-        await limitedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Bob" } });
+        await limitedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Alice", passphrase: "made-up" } });
+        await limitedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Bob", passphrase: "made-up" } });
 
         const health = await limitedApp.inject({ method: "GET", url: "/health" });
         expect(health.statusCode).toBe(200);
@@ -335,17 +351,17 @@ describe("routes", () => {
         mockProfilesDb.createProfile.mockImplementation(async (name: string) => makeProfile({ name }));
 
         await limitedApp.inject({
-          method: "POST", url: "/profiles", payload: { name: "Alice" },
+          method: "POST", url: "/profiles", payload: { name: "Alice", passphrase: "made-up" },
           headers: { "x-forwarded-for": "9.9.9.9, 203.0.113.42" },
         });
         await limitedApp.inject({
-          method: "POST", url: "/profiles", payload: { name: "Bob" },
+          method: "POST", url: "/profiles", payload: { name: "Bob", passphrase: "made-up" },
           headers: { "x-forwarded-for": "9.9.9.9, 203.0.113.42" },
         });
         // Same rightmost (trusted) entry, different leftmost (attacker-
         // controlled) entry — must still be treated as the same caller.
         const third = await limitedApp.inject({
-          method: "POST", url: "/profiles", payload: { name: "Carol" },
+          method: "POST", url: "/profiles", payload: { name: "Carol", passphrase: "made-up" },
           headers: { "x-forwarded-for": "1.1.1.1, 203.0.113.42" },
         });
 
@@ -357,15 +373,15 @@ describe("routes", () => {
         mockProfilesDb.createProfile.mockImplementation(async (name: string) => makeProfile({ name }));
 
         await limitedApp.inject({
-          method: "POST", url: "/profiles", payload: { name: "Alice" },
+          method: "POST", url: "/profiles", payload: { name: "Alice", passphrase: "made-up" },
           headers: { "x-forwarded-for": "9.9.9.9, 203.0.113.42" },
         });
         await limitedApp.inject({
-          method: "POST", url: "/profiles", payload: { name: "Bob" },
+          method: "POST", url: "/profiles", payload: { name: "Bob", passphrase: "made-up" },
           headers: { "x-forwarded-for": "9.9.9.9, 203.0.113.42" },
         });
         const third = await limitedApp.inject({
-          method: "POST", url: "/profiles", payload: { name: "Carol" },
+          method: "POST", url: "/profiles", payload: { name: "Carol", passphrase: "made-up" },
           headers: { "x-forwarded-for": "9.9.9.9, 198.51.100.7" },
         });
 
@@ -380,7 +396,7 @@ describe("routes", () => {
         mockProfilesDb.getProfileByName.mockResolvedValue(null);
         mockProfilesDb.createProfile.mockImplementation(async (name: string) => makeProfile({ name }));
         const post = (peer: string, name: string) =>
-          limitedApp.inject({ method: "POST", url: "/profiles", payload: { name }, remoteAddress: peer });
+          limitedApp.inject({ method: "POST", url: "/profiles", payload: { name, passphrase: "made-up" }, remoteAddress: peer });
 
         expect((await post("10.0.0.5", "A1")).statusCode).toBe(201);
         expect((await post("10.0.0.5", "A2")).statusCode).toBe(201);
@@ -392,13 +408,88 @@ describe("routes", () => {
         mockProfilesDb.getProfileByName.mockResolvedValue(null);
         mockProfilesDb.createProfile.mockImplementation(async (name: string) => makeProfile({ name }));
         const post = (xff: string, name: string) =>
-          limitedApp.inject({ method: "POST", url: "/profiles", payload: { name }, headers: { "x-forwarded-for": xff } });
+          limitedApp.inject({ method: "POST", url: "/profiles", payload: { name, passphrase: "made-up" }, headers: { "x-forwarded-for": xff } });
 
         expect((await post("1.1.1.1, 2.2.2.2, 3.3.3.3, 203.0.113.42", "A1")).statusCode).toBe(201);
         expect((await post("4.4.4.4, 5.5.5.5, 6.6.6.6, 7.7.7.7, 203.0.113.42", "A2")).statusCode).toBe(201);
         expect((await post("8.8.8.8, 203.0.113.42", "A3")).statusCode).toBe(429);
       });
     });
+  });
+
+  describe("sign-in and tickets", () => {
+    const signIn = (payload: object) => app.inject({ method: "POST", url: "/profiles", payload });
+    const exchange = (token: string) =>
+      app.inject({ method: "POST", url: "/sessions/ticket", headers: { authorization: `Bearer ${token}` } });
+
+    it("requires a passphrase", async () => {
+      expect((await signIn({ name: "Alice" })).statusCode).toBe(400);
+      expect(mockProfilesDb.getProfileByName).not.toHaveBeenCalled();
+    });
+
+    it("never changes a name to make it match", async () => {
+      expect((await signIn({ name: " Alice ", passphrase: "made-up" })).statusCode).toBe(400);
+      expect(mockInvitations.verifyInvitation).not.toHaveBeenCalled();
+    });
+
+    it("reads and creates nothing for a failed sign-in", async () => {
+      mockInvitations.verifyInvitation.mockResolvedValue(null);
+
+      const res = await signIn({ name: "Alice", passphrase: "made-up" });
+
+      expect(res.statusCode).toBe(401);
+      expect(res.json()).toEqual({ error: "Sign-in failed" });
+      expect(mockProfilesDb.getProfileByName).not.toHaveBeenCalled();
+      expect(mockProfilesDb.createProfile).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["the session key", () => vi.stubEnv("GAME_SESSION_SECRET", "")],
+      ["a usable session key", () => vi.stubEnv("GAME_SESSION_SECRET", "too-short")],
+      ["invitations", () => {
+        mockInvitations.verifyInvitation.mockRejectedValue(new invitations.InvitationConfigError());
+      }],
+    ])("is unavailable, not name-only, without %s", async (_, remove) => {
+      remove();
+
+      const res = await signIn({ name: "Alice", passphrase: "made-up" });
+
+      expect(res.statusCode).toBe(503);
+      expect(mockProfilesDb.createProfile).not.toHaveBeenCalled();
+    });
+
+    it("exchanges a session for a ticket", async () => {
+      mockWsAuth.authenticateProfile.mockResolvedValue({ profileId: "prof-1", name: "Alice" });
+
+      const res = await exchange(sessionTokenFor("prof-1", "Alice", "rev"));
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ ticket: expect.any(String), profileId: "prof-1" });
+    });
+
+    it("gives no ticket for a ticket, a replaced invitation or nothing", async () => {
+      mockWsAuth.authenticateProfile.mockResolvedValue({ profileId: "prof-1", name: "Alice" });
+      expect((await exchange(ticketFor("prof-1", "Alice", "rev"))).statusCode).toBe(401);
+      expect((await exchange("")).statusCode).toBe(401);
+      const session = sessionTokenFor("prof-1", "Alice", "rev");
+      mockInvitations.currentRevision.mockReturnValue("replaced");
+      expect((await exchange(session)).statusCode).toBe(401);
+    });
+
+    it.each(["/profiles/prof-1", "/profiles/prof-1/mission-outcomes", "/games/ABCD"])(
+      "reads %s with a ticket only",
+      async (url) => {
+        mockWsAuth.authenticateProfile.mockResolvedValue({ profileId: "prof-1", name: "Alice" });
+        const session = `Bearer ${sessionTokenFor("prof-1", "Alice", "rev")}`;
+
+        for (const request of [
+          { url: `${url}?profileId=prof-1&name=Alice` },
+          { url, headers: { authorization: session } },
+        ]) {
+          expect((await app.inject({ method: "GET", ...request })).statusCode).toBe(401);
+        }
+      },
+    );
   });
 
   describe("GET /profiles/:id/mission-outcomes", () => {
@@ -417,7 +508,7 @@ describe("routes", () => {
       mockProfilesDb.getProfileById.mockResolvedValue(profile);
       mockOutcomesDb.getMissionOutcomesByProfileId.mockResolvedValue(outcomes);
 
-      const res = await app.inject({ method: "GET", url: "/profiles/prof-1/mission-outcomes?profileId=prof-1&name=Alice" });
+      const res = await app.inject({ method: "GET", url: "/profiles/prof-1/mission-outcomes", headers: signedIn() });
 
       expect(res.statusCode).toBe(200);
       expect(res.json()).toEqual({ outcomes });
@@ -429,7 +520,7 @@ describe("routes", () => {
       mockProfilesDb.getProfileById.mockResolvedValue(makeProfile({ id: "prof-1" }));
       mockOutcomesDb.getMissionOutcomesByProfileId.mockResolvedValue([]);
 
-      const res = await app.inject({ method: "GET", url: "/profiles/prof-1/mission-outcomes?profileId=prof-1&name=Alice" });
+      const res = await app.inject({ method: "GET", url: "/profiles/prof-1/mission-outcomes", headers: signedIn() });
 
       expect(res.statusCode).toBe(200);
       expect(res.json()).toEqual({ outcomes: [] });
@@ -449,7 +540,7 @@ describe("routes", () => {
     it("returns 403 when the caller authenticates as a different profile", async () => {
       mockWsAuth.authenticateProfile.mockResolvedValue({ profileId: "prof-2", name: "Bob" });
 
-      const res = await app.inject({ method: "GET", url: "/profiles/prof-1/mission-outcomes?profileId=prof-2&name=Bob" });
+      const res = await app.inject({ method: "GET", url: "/profiles/prof-1/mission-outcomes", headers: signedIn() });
 
       expect(res.statusCode).toBe(403);
       expect(res.json()).toEqual({ error: "Forbidden" });
@@ -461,7 +552,7 @@ describe("routes", () => {
       mockWsAuth.authenticateProfile.mockResolvedValue({ profileId: "nope", name: "Ghost" });
       mockProfilesDb.getProfileById.mockResolvedValue(null);
 
-      const res = await app.inject({ method: "GET", url: "/profiles/nope/mission-outcomes?profileId=nope&name=Ghost" });
+      const res = await app.inject({ method: "GET", url: "/profiles/nope/mission-outcomes", headers: signedIn() });
 
       expect(res.statusCode).toBe(404);
       expect(res.json()).toEqual({ error: "Profile not found" });
@@ -472,7 +563,7 @@ describe("routes", () => {
       mockProfilesDb.getProfileById.mockResolvedValue(makeProfile({ id: "prof-1" }));
       mockOutcomesDb.getMissionOutcomesByProfileId.mockRejectedValue(new Error("DB down"));
 
-      const res = await app.inject({ method: "GET", url: "/profiles/prof-1/mission-outcomes?profileId=prof-1&name=Alice" });
+      const res = await app.inject({ method: "GET", url: "/profiles/prof-1/mission-outcomes", headers: signedIn() });
 
       expect(res.statusCode).toBe(500);
       expect(res.json()).toEqual({ error: "Internal server error" });
@@ -485,7 +576,7 @@ describe("routes", () => {
       mockWsAuth.authenticateProfile.mockResolvedValue({ profileId: "prof-1", name: "Alice" });
       mockProfilesDb.getProfileById.mockResolvedValue(profile);
 
-      const res = await app.inject({ method: "GET", url: "/profiles/prof-1?profileId=prof-1&name=Alice" });
+      const res = await app.inject({ method: "GET", url: "/profiles/prof-1", headers: signedIn() });
 
       expect(res.statusCode).toBe(200);
       expect(res.json()).toEqual({ profile });
@@ -506,7 +597,7 @@ describe("routes", () => {
     it("returns 403 when the caller authenticates as a different profile", async () => {
       mockWsAuth.authenticateProfile.mockResolvedValue({ profileId: "prof-2", name: "Bob" });
 
-      const res = await app.inject({ method: "GET", url: "/profiles/prof-1?profileId=prof-2&name=Bob" });
+      const res = await app.inject({ method: "GET", url: "/profiles/prof-1", headers: signedIn() });
 
       expect(res.statusCode).toBe(403);
       expect(res.json()).toEqual({ error: "Forbidden" });
@@ -517,7 +608,7 @@ describe("routes", () => {
       mockWsAuth.authenticateProfile.mockResolvedValue({ profileId: "nonexistent", name: "Ghost" });
       mockProfilesDb.getProfileById.mockResolvedValue(null);
 
-      const res = await app.inject({ method: "GET", url: "/profiles/nonexistent?profileId=nonexistent&name=Ghost" });
+      const res = await app.inject({ method: "GET", url: "/profiles/nonexistent", headers: signedIn() });
 
       expect(res.statusCode).toBe(404);
       expect(res.json()).toEqual({ error: "Profile not found" });
@@ -527,7 +618,7 @@ describe("routes", () => {
       mockWsAuth.authenticateProfile.mockResolvedValue({ profileId: "prof-1", name: "Alice" });
       mockProfilesDb.getProfileById.mockRejectedValue(new Error("DB down"));
 
-      const res = await app.inject({ method: "GET", url: "/profiles/prof-1?profileId=prof-1&name=Alice" });
+      const res = await app.inject({ method: "GET", url: "/profiles/prof-1", headers: signedIn() });
 
       expect(res.statusCode).toBe(500);
       expect(res.json()).toEqual({ error: "Internal server error" });
@@ -543,7 +634,7 @@ describe("routes", () => {
       mockPlayersDb.getPlayerProfileIdsByGameId.mockResolvedValue(["prof-1", "prof-2"]);
       mockPlayersDb.getPlayersByGameId.mockResolvedValue(players);
 
-      const res = await app.inject({ method: "GET", url: "/games/ABCD?profileId=prof-1&name=Alice" });
+      const res = await app.inject({ method: "GET", url: "/games/ABCD", headers: signedIn() });
 
       expect(res.statusCode).toBe(200);
       expect(res.json()).toEqual({ game, players });
@@ -566,7 +657,7 @@ describe("routes", () => {
       mockGamesDb.getGameByJoinCode.mockResolvedValue(game);
       mockPlayersDb.getPlayerProfileIdsByGameId.mockResolvedValue(["prof-1", "prof-2"]);
 
-      const res = await app.inject({ method: "GET", url: "/games/ABCD?profileId=prof-3&name=Mallory" });
+      const res = await app.inject({ method: "GET", url: "/games/ABCD", headers: signedIn() });
 
       expect(res.statusCode).toBe(403);
       expect(res.json()).toEqual({ error: "Forbidden" });
@@ -577,7 +668,7 @@ describe("routes", () => {
       mockWsAuth.authenticateProfile.mockResolvedValue({ profileId: "prof-1", name: "Alice" });
       mockGamesDb.getGameByJoinCode.mockResolvedValue(null);
 
-      const res = await app.inject({ method: "GET", url: "/games/XXXX?profileId=prof-1&name=Alice" });
+      const res = await app.inject({ method: "GET", url: "/games/XXXX", headers: signedIn() });
 
       expect(res.statusCode).toBe(404);
       expect(res.json()).toEqual({ error: "Game not found" });
@@ -587,7 +678,7 @@ describe("routes", () => {
       mockWsAuth.authenticateProfile.mockResolvedValue({ profileId: "prof-1", name: "Alice" });
       mockGamesDb.getGameByJoinCode.mockRejectedValue(new Error("DB down"));
 
-      const res = await app.inject({ method: "GET", url: "/games/ABCD?profileId=prof-1&name=Alice" });
+      const res = await app.inject({ method: "GET", url: "/games/ABCD", headers: signedIn() });
 
       expect(res.statusCode).toBe(500);
       expect(res.json()).toEqual({ error: "Internal server error" });
@@ -2022,7 +2113,7 @@ describe("routes", () => {
     it("rejects a request with no key when API_ACCESS_KEY is configured", async () => {
       mockProfilesDb.getProfileByName.mockResolvedValue(makeProfile({ id: "prof-1", name: "Alice" }));
 
-      const res = await keyedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Alice" } });
+      const res = await keyedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Alice", passphrase: "made-up" } });
 
       expect(res.statusCode).toBe(401);
       expect(res.json()).toEqual({ error: "Unauthorized" });
@@ -2033,7 +2124,7 @@ describe("routes", () => {
       const res = await keyedApp.inject({
         method: "POST",
         url: "/profiles",
-        payload: { name: "Alice" },
+        payload: { name: "Alice", passphrase: "made-up" },
         headers: { "x-api-key": "wrong" },
       });
 
@@ -2048,7 +2139,7 @@ describe("routes", () => {
       const res = await keyedApp.inject({
         method: "POST",
         url: "/profiles",
-        payload: { name: "Alice" },
+        payload: { name: "Alice", passphrase: "made-up" },
         headers: { "x-api-key": "a".repeat(500) },
       });
 
@@ -2062,7 +2153,7 @@ describe("routes", () => {
       const res = await keyedApp.inject({
         method: "POST",
         url: "/profiles",
-        payload: { name: "Alice" },
+        payload: { name: "Alice", passphrase: "made-up" },
         headers: { "x-api-key": "secret-123" },
       });
 
@@ -2075,7 +2166,7 @@ describe("routes", () => {
 
       const res = await keyedApp.inject({
         method: "GET",
-        url: "/profiles/prof-1?profileId=prof-1&name=Alice&apiKey=secret-123",
+        url: "/profiles/prof-1?apiKey=secret-123", headers: signedIn(),
       });
 
       expect(res.statusCode).toBe(200);
@@ -2117,7 +2208,7 @@ describe("routes", () => {
       mockProfilesDb.getProfileByName.mockResolvedValue(null);
       mockProfilesDb.createProfile.mockResolvedValue(profile);
 
-      const res = await app.inject({ method: "POST", url: "/profiles", payload: { name: "Anyone" } });
+      const res = await app.inject({ method: "POST", url: "/profiles", payload: { name: "Anyone", passphrase: "made-up" } });
 
       expect(res.statusCode).toBe(201);
     });
@@ -2127,7 +2218,7 @@ describe("routes", () => {
       mockProfilesDb.getProfileByName.mockResolvedValue(null);
       mockProfilesDb.createProfile.mockResolvedValue(profile);
 
-      const res = await allowlistedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Alice" } });
+      const res = await allowlistedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Alice", passphrase: "made-up" } });
 
       expect(res.statusCode).toBe(201);
       expect(mockProfilesDb.createProfile).toHaveBeenCalledWith("Alice");
@@ -2138,13 +2229,13 @@ describe("routes", () => {
       mockProfilesDb.getProfileByName.mockResolvedValue(null);
       mockProfilesDb.createProfile.mockResolvedValue(profile);
 
-      const res = await allowlistedApp.inject({ method: "POST", url: "/profiles", payload: { name: "alice" } });
+      const res = await allowlistedApp.inject({ method: "POST", url: "/profiles", payload: { name: "alice", passphrase: "made-up" } });
 
       expect(res.statusCode).toBe(201);
     });
 
     it("rejects creating a profile whose name is not on the allow-list", async () => {
-      const res = await allowlistedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Mallory" } });
+      const res = await allowlistedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Mallory", passphrase: "made-up" } });
 
       expect(res.statusCode).toBe(403);
       expect(res.json()).toEqual({ error: "This name is not on the invite list" });
@@ -2156,7 +2247,7 @@ describe("routes", () => {
       // Even though "Mallory" already has a profile row (created before the
       // allow-list existed, say), an uninvited caller posting that exact
       // name must not get it handed back.
-      const res = await allowlistedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Mallory" } });
+      const res = await allowlistedApp.inject({ method: "POST", url: "/profiles", payload: { name: "Mallory", passphrase: "made-up" } });
 
       expect(res.statusCode).toBe(403);
       expect(mockProfilesDb.getProfileByName).not.toHaveBeenCalled();

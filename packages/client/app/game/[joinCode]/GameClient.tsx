@@ -38,6 +38,8 @@ interface GameClientProps {
   seatOptions?: DevSeatOption[];
   /** #410: overrides the follow-acting-seat default (on for dev-seeded games) when set. */
   initialFollowActingSeat?: boolean;
+  /** Seats of a dev-seeded game, opened without signing in. */
+  devSeat?: boolean;
 }
 
 export function GameClient({
@@ -46,6 +48,7 @@ export function GameClient({
   playerName,
   seatOptions = [],
   initialFollowActingSeat,
+  devSeat = false,
 }: GameClientProps) {
   const router = useRouter();
   const { state, handleMessage, clearError, dismissMissionEnded } = useGameState();
@@ -54,6 +57,7 @@ export function GameClient({
     handleMessage,
     activeSeat.profileId,
     activeSeat.name,
+    { joinCode, devSeat },
   );
   const sendFlipMessage = (message: FlipClientMessage) =>
     send({ ...message, decisionId: state.flip?.decisionId });
@@ -205,7 +209,7 @@ export function GameClient({
   // isCaptain. Refetches on every gameStatus change so a just-recorded
   // win/loss isn't served stale. Dev tools show every mission unlocked
   // client-side, per the issue's explicit dev-bypass requirement.
-  const missionOutcomes = useMissionOutcomes(activeSeat.profileId, activeSeat.name, gameStatus);
+  const missionOutcomes = useMissionOutcomes(devSeat ? "" : activeSeat.profileId, gameStatus);
   const highestUnlocked = devToolsEnabled
     ? LAST_MISSION
     : highestUnlockedMission(missionOutcomes);

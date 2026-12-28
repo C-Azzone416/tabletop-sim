@@ -525,11 +525,9 @@ test.describe("host resizing the room's player count from the lobby (#438)", () 
       // non-host's attempt rather than the UI simply never offering one.
       const apiURL = process.env.E2E_API_URL ?? "http://localhost:3001";
       const errorMessage = await secondPage.evaluate(async (apiURL) => {
-        const res = await fetch("/api/auth/session");
-        const session = await res.json();
+        const res = await fetch("/api/game-ticket", { method: "POST" });
+        const { ticket, profileId } = await res.json();
         const url = new URL(`${apiURL}/ws`);
-        url.searchParams.set("profileId", session.user.id);
-        url.searchParams.set("name", session.user.name);
         return new Promise<string>((resolve, reject) => {
           const ws = new WebSocket(url.toString().replace(/^http/, "ws"));
           const timeout = setTimeout(() => reject(new Error("no error frame within 5s")), 5000);
@@ -542,6 +540,7 @@ test.describe("host resizing the room's player count from the lobby (#438)", () 
             }
           };
           ws.onopen = () => {
+            ws.send(JSON.stringify({ type: "authenticate", token: ticket, expectedProfileId: profileId }));
             ws.send(JSON.stringify({ type: "update_player_count", maxPlayers: 4 }));
           };
         });

@@ -3,7 +3,7 @@ import { vi, describe, it, expect, beforeEach } from "vitest";
 // vi.hoisted ensures these are initialized before vi.mock factories run
 const captured = vi.hoisted(() => ({
   authorize: null as null | ((credentials: Record<string, unknown>) => Promise<unknown>),
-  jwt: null as null | ((args: { token: Record<string, unknown>; user?: Record<string, unknown> }) => Record<string, unknown>),
+  jwt: null as null | ((args: { token: Record<string, unknown>; user?: Record<string, unknown> }) => Record<string, unknown> | null),
   session: null as null | ((args: { session: Record<string, unknown>; token: Record<string, unknown> }) => Record<string, unknown>),
   authorized: null as null | ((args: { auth: Record<string, unknown> | null; request: { nextUrl: URL } }) => boolean),
 }));
@@ -29,89 +29,97 @@ import "../auth";
 
 describe("auth.ts", () => {
   describe("authorize()", () => {
+    const made = { name: "Alice", passphrase: "made-up" };
+    const signedIn = {
+      ok: true,
+      json: async () => ({
+        profile: { id: "abc123", name: "Alice" },
+        session: { token: "made-up-session", expiresAt: 4_102_444_800_000 },
+      }),
+    };
+
     beforeEach(() => {
       vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      vi.stubEnv("VERCEL", "");
+      vi.stubEnv("NEXT_PUBLIC_SERVER_URL", "");
     });
 
-    it("returns null for empty name", async () => {
-      const result = await captured.authorize!({ name: "" });
-      expect(result).toBeNull();
+    it.each([
+      ["an empty name", { ...made, name: "" }],
+      ["a padded name", { ...made, name: " Alice " }],
+      ["a long name", { ...made, name: "a".repeat(21) }],
+      ["a non-string name", { ...made, name: 42 }],
+      ["no passphrase", { name: "Alice" }],
+      ["a long passphrase", { ...made, passphrase: "a".repeat(201) }],
+    ])("sends nothing for %s", async (_, credentials) => {
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+      expect(await captured.authorize!(credentials)).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
     });
 
-    it("returns null for whitespace-only name", async () => {
-      const result = await captured.authorize!({ name: "   " });
-      expect(result).toBeNull();
+    it("sends name and passphrase exactly, refusing redirects", async () => {
+      const fetchMock = vi.fn().mockResolvedValue(signedIn);
+      vi.stubGlobal("fetch", fetchMock);
+
+      expect(await captured.authorize!(made)).toEqual({
+        id: "abc123",
+        name: "Alice",
+        gameSession: "made-up-session",
+        gameSessionExpiresAt: 4_102_444_800_000,
+      });
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe("http://localhost:3001/profiles");
+      expect(JSON.parse(init.body)).toEqual(made);
+      expect(init.redirect).toBe("error");
     });
 
-    it("returns null for name longer than 20 chars", async () => {
-      const result = await captured.authorize!({ name: "a".repeat(21) });
-      expect(result).toBeNull();
+    it.each([
+      ["missing", ""],
+      ["not encrypted", "http://games.example"],
+    ])("sends nothing from a hosted site when the server address is %s", async (_, url) => {
+      vi.stubEnv("VERCEL", "1");
+      vi.stubEnv("NEXT_PUBLIC_SERVER_URL", url);
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+
+      expect(await captured.authorize!(made)).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
     });
 
-    it("returns null for non-string name", async () => {
-      const result = await captured.authorize!({ name: 42 });
-      expect(result).toBeNull();
-    });
-
-    it("returns null when fetch throws (network error)", async () => {
-      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Network error")));
-      const result = await captured.authorize!({ name: "Alice" });
-      expect(result).toBeNull();
-    });
-
-    it("returns null when server returns non-ok response", async () => {
-      vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false }));
-      const result = await captured.authorize!({ name: "Alice" });
-      expect(result).toBeNull();
-    });
-
-    it("returns profile on successful server response", async () => {
-      vi.stubGlobal(
-        "fetch",
-        vi.fn().mockResolvedValue({
-          ok: true,
-          json: vi.fn().mockResolvedValue({
-            profile: { id: "abc123", name: "Alice" },
-          }),
-        }),
-      );
-      const result = await captured.authorize!({ name: "Alice" });
-      expect(result).toEqual({ id: "abc123", name: "Alice" });
-    });
-
-    it("trims name before validation and sending", async () => {
-      vi.stubGlobal(
-        "fetch",
-        vi.fn().mockResolvedValue({
-          ok: true,
-          json: vi.fn().mockResolvedValue({
-            profile: { id: "def456", name: "Bob" },
-          }),
-        }),
-      );
-      const result = await captured.authorize!({ name: "  Bob  " });
-      expect(result).toEqual({ id: "def456", name: "Bob" });
+    it.each([
+      ["the request fails", vi.fn().mockRejectedValue(new Error("Network error"))],
+      ["the server refuses", vi.fn().mockResolvedValue({ ok: false })],
+      ["no session comes back", vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ profile: { id: "abc123", name: "Alice" } }),
+      })],
+    ])("signs nobody in when %s", async (_, fetchMock) => {
+      vi.stubGlobal("fetch", fetchMock);
+      expect(await captured.authorize!(made)).toBeNull();
     });
   });
 
   describe("jwt callback", () => {
-    it("sets token.sub from user.id", () => {
-      const token: Record<string, unknown> = {};
-      const user = { id: "user-id-1", name: "Alice" };
-      const result = captured.jwt!({ token, user });
-      expect(result.sub).toBe("user-id-1");
+    const live = () => ({ gameSession: "made-up-session", gameSessionExpiresAt: Date.now() + 60_000 });
+
+    it("keeps the game session in the token", () => {
+      const session = live();
+      const user = { id: "user-id-1", name: "Alice", ...session };
+      expect(captured.jwt!({ token: {}, user })).toEqual({ sub: "user-id-1", ...session });
     });
 
-    it("leaves token.sub unchanged when user has no id", () => {
-      const token: Record<string, unknown> = { sub: "existing-sub" };
-      const result = captured.jwt!({ token, user: {} });
-      expect(result.sub).toBe("existing-sub");
+    it("leaves a live token unchanged when no user is provided", () => {
+      const token = { sub: "existing-sub", ...live() };
+      expect(captured.jwt!({ token })).toEqual(token);
     });
 
-    it("leaves token unchanged when no user provided", () => {
-      const token: Record<string, unknown> = { sub: "existing-sub" };
-      const result = captured.jwt!({ token });
-      expect(result.sub).toBe("existing-sub");
+    it.each([
+      ["has no game session", { sub: "existing-sub" }],
+      ["has ended", { sub: "existing-sub", gameSession: "made-up-session", gameSessionExpiresAt: 1 }],
+    ])("signs out a token whose session %s", (_, token) => {
+      expect(captured.jwt!({ token })).toBeNull();
     });
   });
 
