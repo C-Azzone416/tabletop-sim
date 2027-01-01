@@ -48,7 +48,7 @@ vi.mock("../src/db/tokens.js", () => ({
 vi.mock("../src/db/wires.js", () => ({
   getWiresByPlayerId: vi.fn(),
   getWiresByGameId: vi.fn(),
-  createWire: vi.fn(),
+  createWires: vi.fn(),
   getWireById: vi.fn(),
   updateWireStatus: vi.fn(),
   updateWirePlayer: vi.fn(),

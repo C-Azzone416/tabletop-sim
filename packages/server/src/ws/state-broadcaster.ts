@@ -52,10 +52,21 @@ async function broadcastFlipGameState(
   gameId: string,
   game: Game,
 ): Promise<void> {
-  const players = await playersDb.getPlayersByGameId(gameId);
-  const state = await flipGamesDb.getFlipGameState(gameId) as FlipGameState | null;
+  const [players, stored] = await Promise.all([
+    playersDb.getPlayersByGameId(gameId),
+    flipGamesDb.getFlipGameState(gameId),
+  ]);
+  const state = stored as FlipGameState | null;
+  // A turn/pending-action is "live" only during round-in-progress with a
+  // turn player set; awaiting-round-start, round-over and game-over all
+  // correctly compute `null` (nothing to time out) and clear both the
+  // timer and the tracked deadline from the round that just ended.
+  const isLiveTurn = state !== null && state.phase === 'round-in-progress' && state.turnPlayerId !== null;
   // Complete the reads before replacing the current deadline or timer.
-  const scores = state ? await flipGamesDb.getFlipRoundScores(gameId) : [];
+  const [scores, createdVia] = await Promise.all([
+    state ? flipGamesDb.getFlipRoundScores(gameId) : [],
+    isLiveTurn ? gamesDb.getGameCreatedVia(gameId) : null,
+  ]);
 
   // #394 (Contract C4) recomputed on every broadcast — but #394 REVIEW
   // (weasel/QA) is the reason for the shape below. Re-arming the setTimeout
@@ -78,19 +89,12 @@ async function broadcastFlipGameState(
   // THE TURN PLAYER THEMSELVES correctly still running toward the original
   // ceiling (#448's C4 argument), rather than accidentally cancelling or
   // resetting their own clock.
-  //
-  // A turn/pending-action is "live" only during round-in-progress with a
-  // turn player set; awaiting-round-start, round-over and game-over all
-  // correctly compute `null` (nothing to time out) and clear both the
-  // timer and the tracked deadline from the round that just ended.
-  const isLiveTurn = state !== null && state.phase === 'round-in-progress' && state.turnPlayerId !== null;
   let turnDeadline: number | null = null;
   if (isLiveTurn) {
     // #394 — dev tooling gets a much longer duration, never an exemption
     // (Caroline's ruling): the DevPanel seat-switcher workflow depends on
     // this read, not on the timeout being a no-op. One extra read per
     // broadcast, same tradeoff #396 already made for round history.
-    const createdVia = await gamesDb.getGameCreatedVia(gameId);
     const durationMs = createdVia === 'dev_seed' ? FLIP_DEV_TURN_TIMEOUT_MS : FLIP_TURN_TIMEOUT_MS;
     turnDeadline = turnDeadlineFor(gameId, flipDecisionId(state), durationMs);
     armFlipTimeout(gameId, state, Math.max(0, turnDeadline - Date.now()));
@@ -205,14 +209,18 @@ async function projectGameState(gameId: string, game: Game): Promise<void> {
     return;
   }
 
-  const players = await playersDb.getPlayersByGameId(gameId);
-  const wires = await wiresDb.getWiresByGameId(gameId);
-  const infoTokens = await tokensDb.getInfoTokensByGameId(gameId);
-  const validationTokens = await tokensDb.getValidationTokensByGameId(gameId);
-  // #215 groundwork — broadcast identically to every player, no redaction
-  // (a candidate has no owner to redact against). Empty for every mission
-  // today; no config uses N-of-M yet.
-  const candidates = await candidatesDb.getWireCandidatesByGameId(gameId);
+  // Independent reads, so they share one round trip's wait instead of five.
+  // The room queue keeps any other action from writing between them.
+  const [players, wires, infoTokens, validationTokens, candidates] = await Promise.all([
+    playersDb.getPlayersByGameId(gameId),
+    wiresDb.getWiresByGameId(gameId),
+    tokensDb.getInfoTokensByGameId(gameId),
+    tokensDb.getValidationTokensByGameId(gameId),
+    // #215 groundwork — broadcast identically to every player, no redaction
+    // (a candidate has no owner to redact against). Empty for every mission
+    // today; no config uses N-of-M yet.
+    candidatesDb.getWireCandidatesByGameId(gameId),
+  ]);
   // #329 (#505 QA finding) — same fix as broadcastFlipGameState above, same
   // reason: this is what a browser's second (reconnect) connection actually
   // receives.
