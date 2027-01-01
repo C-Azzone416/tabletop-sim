@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { buildApp } from './app.js';
 
 const PORT = Number(process.env.PORT) || 3001;
@@ -16,13 +17,15 @@ const PORT = Number(process.env.PORT) || 3001;
 function runMigrationsOrExit(): void {
   if (!process.env.DATABASE_URL) return; // buildApp's own DB client surfaces this error
   const migrateScript = join(__dirname, '../../../db/migrate.ts');
-  const result = spawnSync('npx', ['tsx', migrateScript], { stdio: 'inherit', env: process.env });
+  // Node with the tsx loader, not `npx tsx`: npx adds two more processes, about
+  // 130 MB and a second of waiting to every cold start. Resolved from this file,
+  // so it does not depend on the working directory.
+  const tsxLoader = pathToFileURL(require.resolve('tsx')).href;
+  const result = spawnSync(process.execPath, ['--import', tsxLoader, migrateScript], { stdio: 'inherit', env: process.env });
 
-  // #212 — result.error (spawn itself failed, e.g. `npx` not found on
-  // PATH) and result.signal (killed/OOM) previously collapsed into the
-  // same opaque "Migration failed" line as an ordinary SQL failure — none
-  // of which have anything to do with each other. A `tsx` resolution
-  // failure at boot would otherwise present as a "migration failure" too.
+  // #212 — result.error (spawn itself failed) and result.signal (killed/OOM)
+  // previously collapsed into the same opaque "Migration failed" line as an
+  // ordinary SQL failure — none of which have anything to do with each other.
   if (result.error) {
     console.error('[server] Failed to spawn the migration runner:', result.error);
     process.exit(1);

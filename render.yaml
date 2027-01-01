@@ -65,7 +65,7 @@ services:
     # The deployed tree MUST include the repo-root `db/` directory.
     # index.ts resolves the migration runner as
     # `join(__dirname, '../../../db/migrate.ts')` — from packages/server/dist
-    # that is repo-root db/ — and shells out via `npx tsx`. If Render ever
+    # that is repo-root db/ — and runs it with Node and the tsx loader. If Render ever
     # builds from a subdirectory or prunes db/, the auto-migrate dies at boot
     # with a spawn failure rather than a missing-table error later.
     # Nothing here prunes it; this is a note for whoever changes rootDir.
