@@ -76,9 +76,9 @@ describe.skipIf(!databaseUrl)("dealing a mission in disposable Postgres", () => 
     },
   );
 
-  it("Given two ready players, When a mission starts, Then each hand is saved as two separately sorted stands", async () => {
+  it("Given two ready players in a larger room, When a mission starts, Then each hand is saved as two separately sorted stands", async () => {
     const engine = await import("../src/engine/game-engine.js");
-    const { game, player } = await engine.createGame("Host", "wire-game", 2);
+    const { game, player } = await engine.createGame("Host", "wire-game", 3);
     const { player: guest } = await engine.joinGame(game.joinCode, "B");
     for (const seat of [player, guest]) await engine.executePlayerReady(game.id, seat.id);
 
@@ -98,7 +98,7 @@ describe.skipIf(!databaseUrl)("dealing a mission in disposable Postgres", () => 
   it("Given a room dealt before stands were stored, When the migration runs, Then its wires load as one unchanged row", async () => {
     const engine = await import("../src/engine/game-engine.js");
     const wiresDb = await import("../src/db/wires.js");
-    const { game, player } = await engine.createGame("Host", "wire-game", 2);
+    const { game, player } = await engine.createGame("Host", "wire-game", 3);
     // The table as it was before migration 021, with a hand saved in it.
     await client.query("ALTER TABLE wires DROP COLUMN stand");
     await client.query("DELETE FROM _migrations WHERE name = '021_wire_stand.sql'");
