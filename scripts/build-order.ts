@@ -137,10 +137,7 @@ export function extractBuildOrderFromDocument(
   rootScripts: Record<string, string>
 ): string[] {
   const order: string[] = [];
-  const pattern = /npm run ([\w:-]+)(?: -w (\S+))?/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(text))) {
-    const [, scriptOrTarget, workspacePath] = match;
+  for (const [, scriptOrTarget, workspacePath] of text.matchAll(/npm run ([\w:-]+)(?: -w (\S+))?/g)) {
     if (workspacePath) {
       if (scriptOrTarget === 'build') order.push(workspacePath);
       continue;
@@ -171,18 +168,14 @@ export function checkChain(
   targetPath: string
 ): ChainCheckResult {
   const targetIndex = buildOrder.indexOf(targetPath);
-  const problems: ChainCheckResult['problems'] = [];
-
   if (targetIndex === -1) {
     // The chain never builds the target at all — every dependency is
     // trivially "out of order" relative to a build step that doesn't exist.
-    for (const dep of requiredDepPaths) {
-      problems.push({ depPath: dep, reason: 'missing' });
-    }
-    problems.push({ depPath: targetPath, reason: 'missing' });
-    return { chainName, problems };
+    const unbuilt = [...requiredDepPaths, targetPath];
+    return { chainName, problems: unbuilt.map((depPath) => ({ depPath, reason: 'missing' })) };
   }
 
+  const problems: ChainCheckResult['problems'] = [];
   for (const dep of requiredDepPaths) {
     const depIndex = buildOrder.indexOf(dep);
     if (depIndex === -1) {

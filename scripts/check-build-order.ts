@@ -26,7 +26,6 @@ import {
   extractBuildOrder,
   extractBuildOrderFromDocument,
   checkChain,
-  type ChainCheckResult,
 } from './build-order.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -53,45 +52,27 @@ const renderBuildCommand = renderBuildCommandMatch[1].trim();
 const vercelJson = JSON.parse(readFileSync(join(repoRoot, 'vercel.json'), 'utf-8'));
 const vercelBuildCommand: string = vercelJson.buildCommand ?? '';
 
-const results: ChainCheckResult[] = [
-  // Server chains — every @tabletop/* server dependency must build before
-  // packages/server in each of these.
-  checkChain(
-    'root package.json "build:server" script',
-    extractBuildOrder(rootScripts['build:server'] ?? '', rootScripts),
-    serverDeps,
-    'packages/server'
-  ),
-  checkChain(
-    'root package.json "build" script',
-    extractBuildOrder(rootScripts.build ?? '', rootScripts),
-    serverDeps,
-    'packages/server'
-  ),
-  checkChain(
-    '.github/workflows/ci.yml',
-    extractBuildOrderFromDocument(ciYml, rootScripts),
-    serverDeps,
-    'packages/server'
-  ),
-  checkChain('render.yaml buildCommand', extractBuildOrder(renderBuildCommand, rootScripts), serverDeps, 'packages/server'),
+const rootBuildServer = {
+  name: 'root package.json "build:server" script',
+  order: extractBuildOrder(rootScripts['build:server'] ?? '', rootScripts),
+};
+const rootBuild = {
+  name: 'root package.json "build" script',
+  order: extractBuildOrder(rootScripts.build ?? '', rootScripts),
+};
+const ci = { name: '.github/workflows/ci.yml', order: extractBuildOrderFromDocument(ciYml, rootScripts) };
+const render = { name: 'render.yaml buildCommand', order: extractBuildOrder(renderBuildCommand, rootScripts) };
+const vercel = { name: 'vercel.json buildCommand', order: extractBuildOrder(vercelBuildCommand, rootScripts) };
 
-  // Client chains — every @tabletop/* client dependency must build before
-  // packages/client in each of these.
-  checkChain(
-    'root package.json "build" script',
-    extractBuildOrder(rootScripts.build ?? '', rootScripts),
-    clientDeps,
-    'packages/client'
-  ),
-  checkChain(
-    '.github/workflows/ci.yml',
-    extractBuildOrderFromDocument(ciYml, rootScripts),
-    clientDeps,
-    'packages/client'
-  ),
-  checkChain('vercel.json buildCommand', extractBuildOrder(vercelBuildCommand, rootScripts), clientDeps, 'packages/client'),
+// Every @tabletop/* dependency of a target must build before that target in
+// each of its chains.
+const targets = [
+  { path: 'packages/server', deps: serverDeps, chains: [rootBuildServer, rootBuild, ci, render] },
+  { path: 'packages/client', deps: clientDeps, chains: [rootBuild, ci, vercel] },
 ];
+const results = targets.flatMap(({ path, deps, chains }) =>
+  chains.map(({ name, order }) => checkChain(name, order, deps, path))
+);
 
 const failing = results.filter((r) => r.problems.length > 0);
 
