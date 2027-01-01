@@ -285,6 +285,14 @@ describe("wire-dealer", () => {
       }
     });
 
+    it("Given a pool of all 11 singletons, When drawn, Then every one is offered once", () => {
+      const { dealt, candidates } = drawColorGroup("red", { count: 11, candidatePoolSize: 11 });
+
+      const all = Array.from({ length: 11 }, (_, i) => `${i + 1}.5`);
+      expect([...candidates].sort()).toEqual([...all].sort());
+      expect([...dealt].sort()).toEqual([...all].sort());
+    });
+
     it("throws if candidatePoolSize exceeds the 11-singleton master set", () => {
       expect(() => drawColorGroup("red", { count: 1, candidatePoolSize: 12 })).toThrow(
         /exceeds the master set/
