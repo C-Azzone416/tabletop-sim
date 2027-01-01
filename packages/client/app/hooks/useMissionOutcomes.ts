@@ -48,11 +48,7 @@ export function useMissionOutcomes(
       })
       .then((data: { outcomes: MissionOutcome[] } | null) => {
         if (cancelled || !data) return;
-        const byMission: Record<number, MissionOutcomeResult> = {};
-        for (const o of data.outcomes) {
-          byMission[o.mission] = o.outcome;
-        }
-        setOutcomes(byMission);
+        setOutcomes(Object.fromEntries(data.outcomes.map((o) => [o.mission, o.outcome])));
       })
       .catch(() => {});
 
