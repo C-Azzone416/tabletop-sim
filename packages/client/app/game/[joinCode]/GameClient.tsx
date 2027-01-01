@@ -22,7 +22,7 @@ import { JoinCodeBadge } from "../../components/JoinCodeBadge";
 import { LAST_MISSION } from "../../lib/missions";
 import { highestUnlockedMission } from "../../lib/missionUnlocks";
 import { readRoomGameType } from "../../lib/roomGameType";
-import { apiHeaders } from "../../lib/serverApi";
+import { postJson } from "../../lib/serverApi";
 import { actingPlayerId } from "../../components/flip/actingSeat";
 import { DEV_SEAT_SWITCH_CLOSE_CODE, RECONNECT_INDICATOR_DELAY_MS, type FlipClientMessage } from "@tabletop/shared";
 
@@ -58,35 +58,20 @@ export function GameClient({
   const sendFlipMessage = (message: FlipClientMessage) =>
     send({ ...message, decisionId: state.flip?.decisionId });
 
-  // #451/#430 — the lobby's only exit. A leaving client is deregistered
-  // server-side before player_left/room_closed broadcast, so it never
-  // hears back about its own departure (see useGameState's roomClosedReason
-  // doc comment) — navigate immediately rather than waiting on a response.
-  const handleLeave = () => {
-    send({ type: "leave_game" });
-    router.push("/play");
-  };
-
-  // #432 — the ONLY exit from an active Wire game (Lobby's own leave only
-  // covers the pre-game phase). Gated behind an explicit warning rather
-  // than firing on click, since this is destructive for everyone else at
-  // the table: the modal's copy branches on captaincy (LeaveGameWarning's
-  // own doc comment) but the actor's own navigation afterward is identical
-  // either way — same "leave_game then push /play" as the Lobby's leave,
-  // since the departing client never hears its own room_closed/player_left.
+  // #432/#434 — leaving an active game is gated behind an explicit warning
+  // rather than firing on click, since it can be destructive for everyone
+  // else at the table. Each game renders its own warning (LeaveGameWarning,
+  // FlipLeaveConfirm) whose copy branches on the consequence; the actor's own
+  // navigation afterward is identical either way.
   const [leaveWarningOpen, setLeaveWarningOpen] = useState(false);
-  const confirmLeaveActiveGame = () => {
-    setLeaveWarningOpen(false);
-    send({ type: "leave_game" });
-    router.push("/play");
-  };
 
-  // #434 — Flip's own exit from the active game, same "leave_game then
-  // navigate immediately" behavior as the lobby. Confirm the current
-  // consequence before sending the leave command.
-  const [flipLeaveConfirmOpen, setFlipLeaveConfirmOpen] = useState(false);
-  const confirmFlipLeave = () => {
-    setFlipLeaveConfirmOpen(false);
+  // #451/#430 — the lobby's only exit, and what both warnings above confirm.
+  // A leaving client is deregistered server-side before player_left/
+  // room_closed broadcast, so it never hears back about its own departure
+  // (see useGameState's roomClosedReason doc comment) — navigate immediately
+  // rather than waiting on a response.
+  const handleLeave = () => {
+    setLeaveWarningOpen(false);
     send({ type: "leave_game" });
     router.push("/play");
   };
@@ -122,16 +107,15 @@ export function GameClient({
   };
 
   // Player id -> the seatOptions entry for that player, by name (the only
-  // link between #370's seed-time seat list and a live player record — same
-  // lookup the setup->active turn-holder follow below already used).
-  const seatForPlayerId = (playerId: string | null): DevSeatOption | undefined => {
-    if (!playerId) return undefined;
+  // link between #370's seed-time seat list and a live player record). Does
+  // nothing when there is no such player or seat.
+  const switchToPlayerSeat = (playerId: string | null | undefined) => {
     const player = state.players.find((p) => p.id === playerId);
-    return player ? seatOptions.find((s) => s.name === player.name) : undefined;
+    const seat = player && seatOptions.find((s) => s.name === player.name);
+    if (seat) handleSwitchSeat(seat);
   };
 
   const gameStatus = state.game?.status;
-  const currentTurnPlayerId = state.game?.currentTurnPlayerId;
 
   // #448 — the raw `reconnectingPlayerIds` is the server's undelayed truth;
   // this is the SUBSET actually worth showing, past the display threshold
@@ -157,11 +141,8 @@ export function GameClient({
   const [prevGameStatus, setPrevGameStatus] = useState(gameStatus);
   if (gameStatus !== prevGameStatus) {
     setPrevGameStatus(gameStatus);
-    if (prevGameStatus === "setup" && gameStatus === "active" && seatOptions.length > 0 && currentTurnPlayerId) {
-      const turnHolderSeat = seatForPlayerId(currentTurnPlayerId);
-      if (turnHolderSeat) {
-        handleSwitchSeat(turnHolderSeat);
-      }
+    if (prevGameStatus === "setup" && gameStatus === "active") {
+      switchToPlayerSeat(state.game?.currentTurnPlayerId);
     }
   }
 
@@ -185,19 +166,10 @@ export function GameClient({
   const [prevFollowKey, setPrevFollowKey] = useState(followKey);
   if (followKey !== prevFollowKey) {
     setPrevFollowKey(followKey);
-    if (followActingSeat && actingId) {
-      const actingSeat = seatForPlayerId(actingId);
-      if (actingSeat) handleSwitchSeat(actingSeat);
-    }
+    if (followActingSeat) switchToPlayerSeat(actingId);
   }
 
-  const goToActingSeat = () => {
-    const actingSeat = seatForPlayerId(actingId);
-    if (actingSeat) handleSwitchSeat(actingSeat);
-  };
-
   const devToolsEnabled = process.env.NEXT_PUBLIC_ENABLE_DEV_TOOLS === "true";
-  const serverUrl = process.env.NEXT_PUBLIC_SERVER_URL ?? "http://localhost:3001";
 
   // #179: gates both mission pickers (Lobby's start_game, GameOverOverlay's
   // next_mission) on the captain's own beat-to-unlock progress — the local
@@ -218,29 +190,9 @@ export function GameClient({
   // too, not just the one that clicked the button.
   const devTokensRevealed = state.infoTokens.some((t) => t.devCreated);
 
-  const revealAllTokens = () => {
-    fetch(`${serverUrl}/dev/reveal-all-tokens`, {
-      method: "POST",
-      headers: apiHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ joinCode }),
-    });
-  };
-
-  const hideDevTokens = () => {
-    fetch(`${serverUrl}/dev/hide-dev-tokens`, {
-      method: "POST",
-      headers: apiHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ joinCode }),
-    });
-  };
-
-  const skipTurn = () => {
-    fetch(`${serverUrl}/dev/advance-turn`, {
-      method: "POST",
-      headers: apiHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ joinCode }),
-    });
-  };
+  const revealAllTokens = () => postJson("/dev/reveal-all-tokens", { joinCode });
+  const hideDevTokens = () => postJson("/dev/hide-dev-tokens", { joinCode });
+  const skipTurn = () => postJson("/dev/advance-turn", { joinCode });
 
   function devPanel(
     options: { canRevealTokens?: boolean; canSkipTurn?: boolean; showFollowActingSeat?: boolean } = {},
@@ -274,7 +226,7 @@ export function GameClient({
         onSkipTurn={options.canSkipTurn ? skipTurn : undefined}
         followActingSeat={options.showFollowActingSeat ? followActingSeat : undefined}
         onToggleFollowActingSeat={options.showFollowActingSeat ? setFollowActingSeat : undefined}
-        onGoToActingSeat={options.showFollowActingSeat ? goToActingSeat : undefined}
+        onGoToActingSeat={options.showFollowActingSeat ? () => switchToPlayerSeat(actingId) : undefined}
         canGoToActingSeat={
           options.showFollowActingSeat ? !!actingId && actingId !== state.localPlayer?.id : undefined
         }
@@ -372,14 +324,14 @@ export function GameClient({
           below DevPanel's top-40 for the same #171 reason.
         */}
         <div className="fixed top-4 right-4 z-40 rounded-cab border-2 border-outline bg-surface-raised/90 px-3 py-1.5 text-xs shadow-print-sm backdrop-blur-sm">
-          <BackAffordance label="Leave" onClick={() => setFlipLeaveConfirmOpen(true)} />
+          <BackAffordance label="Leave" onClick={() => setLeaveWarningOpen(true)} />
         </div>
-        {flipLeaveConfirmOpen && (
+        {leaveWarningOpen && (
           <FlipLeaveConfirm
             isCaptain={isCaptain}
             seatedCount={state.players.length}
-            onConfirm={confirmFlipLeave}
-            onCancel={() => setFlipLeaveConfirmOpen(false)}
+            onConfirm={handleLeave}
+            onCancel={() => setLeaveWarningOpen(false)}
           />
         )}
         {state.flip ? (
@@ -407,6 +359,19 @@ export function GameClient({
     );
   }
 
+  // What the board shows; the same for an active game and a finished one.
+  const boardProps = {
+    game: state.game,
+    players: state.players,
+    wires: state.wires,
+    infoTokens: state.infoTokens,
+    validationTokens: state.validationTokens,
+    localPlayerId: state.localPlayer?.id ?? "",
+    lastTurnResult: state.lastTurnResult,
+    pendingDualCut: state.pendingDualCut,
+    pendingDualCutCorrect: state.pendingDualCutCorrect,
+  };
+
   // Active game
   if (gameStatus === "active") {
     const isCaptain = state.localPlayer?.id === state.game.captainId;
@@ -425,20 +390,12 @@ export function GameClient({
         {leaveWarningOpen && (
           <LeaveGameWarning
             isCaptain={isCaptain}
-            onConfirm={confirmLeaveActiveGame}
+            onConfirm={handleLeave}
             onCancel={() => setLeaveWarningOpen(false)}
           />
         )}
         <GameBoard
-          game={state.game}
-          players={state.players}
-          wires={state.wires}
-          infoTokens={state.infoTokens}
-          validationTokens={state.validationTokens}
-          localPlayerId={state.localPlayer?.id ?? ""}
-          lastTurnResult={state.lastTurnResult}
-          pendingDualCut={state.pendingDualCut}
-          pendingDualCutCorrect={state.pendingDualCutCorrect}
+          {...boardProps}
           onProposeDualCut={(targetWireId, guessedValue) =>
             send({ type: "propose_dual_cut", targetWireId, guessedValue })
           }
@@ -471,15 +428,7 @@ export function GameClient({
       <div className="min-h-screen bg-surface">
         <JoinCodeBadge joinCode={joinCode} />
         <GameBoard
-          game={state.game}
-          players={state.players}
-          wires={state.wires}
-          infoTokens={state.infoTokens}
-          validationTokens={state.validationTokens}
-          localPlayerId={state.localPlayer?.id ?? ""}
-          lastTurnResult={state.lastTurnResult}
-          pendingDualCut={state.pendingDualCut}
-          pendingDualCutCorrect={state.pendingDualCutCorrect}
+          {...boardProps}
           onProposeDualCut={() => {}}
           onRespondDualCut={() => {}}
           onCompleteDualCut={() => {}}
