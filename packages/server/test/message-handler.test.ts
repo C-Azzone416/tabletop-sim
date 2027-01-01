@@ -772,6 +772,76 @@ describe("message-handler", () => {
     });
   });
 
+  describe("solo_cut state publication", () => {
+    afterEach(() => {
+      mockStateBroadcaster.publishGameState.mockReset();
+    });
+
+    it.each(["active", "won"] as const)(
+      "publishes the refreshed %s game once after turn results and before game_over",
+      async (status) => {
+        // Given a legal solo cut that either continues play or wins the game.
+        const ws = mockSocket();
+        const otherWs = mockSocket();
+        const game = makeGame({ id: "g1", status });
+        const turn = makeTurn({ gameId: "g1", playerId: "p1", actionType: "solo_cut", result: "success" });
+        const updatedWires = [makeWire({ gameId: "g1", playerId: "p1", value: "3", status: "cut" })];
+        const events: string[] = [];
+        vi.mocked(ws.send).mockImplementationOnce(() => { events.push("turn_result:p1"); });
+        vi.mocked(otherWs.send).mockImplementationOnce(() => { events.push("turn_result:p2"); });
+        mockConnManager.getConnectionInfo.mockReturnValue({ playerId: "p1", gameId: "g1", socket: ws });
+        mockConnManager.getGameSockets.mockReturnValue(new Map([["p1", ws], ["p2", otherWs]]));
+        mockEngine.executeSoloCut.mockResolvedValue({ turn, game, updatedWires });
+        mockStateBroadcaster.publishGameState.mockImplementationOnce(async () => {
+          events.push("publishGameState");
+          await Promise.resolve();
+          events.push("game state published");
+        });
+        if (status === "won") {
+          mockConnManager.broadcastToGame.mockImplementationOnce(() => { events.push("game_over"); });
+        }
+
+        // When the connected player cuts the number.
+        await handleMessage(ws, JSON.stringify({ type: "solo_cut", wireValue: "3" }));
+
+        // Then both players receive the turn before the refreshed state is published,
+        // and any game_over waits for publication to finish.
+        expect(mockEngine.executeSoloCut).toHaveBeenCalledWith("g1", "p1", "3");
+        expect(lastSent(ws)).toEqual({ type: "turn_result", turn, game, updatedWires });
+        expect(lastSent(otherWs)).toEqual({ type: "turn_result", turn, game, updatedWires });
+        expect(mockStateBroadcaster.publishGameState).toHaveBeenCalledExactlyOnceWith("g1", game);
+        expect(events).toEqual([
+          "turn_result:p1", "turn_result:p2", "publishGameState", "game state published",
+          ...(status === "won" ? ["game_over"] : []),
+        ]);
+        if (status === "won") {
+          expect(mockConnManager.broadcastToGame).toHaveBeenCalledExactlyOnceWith("g1", {
+            type: "game_over", result: "won", reason: "All wires cut!",
+          });
+        } else {
+          expect(mockConnManager.broadcastToGame).not.toHaveBeenCalled();
+        }
+      },
+    );
+
+    it("publishes nothing when the solo cut is refused", async () => {
+      // Given a player who cannot legally solo cut this number.
+      const ws = mockSocket();
+      const reason = "You must hold all remaining uncut wires of that number to solo cut it";
+      mockConnManager.getConnectionInfo.mockReturnValue({ playerId: "p1", gameId: "g1", socket: ws });
+      mockEngine.executeSoloCut.mockRejectedValue(new Error(reason));
+
+      // When they request the cut.
+      await handleMessage(ws, JSON.stringify({ type: "solo_cut", wireValue: "3" }));
+
+      // Then only the refusal is sent; no turn, state, or game_over is published.
+      expect(lastSent(ws)).toEqual({ type: "error", message: reason });
+      expect(mockStateBroadcaster.publishGameState).not.toHaveBeenCalled();
+      expect(mockConnManager.getGameSockets).not.toHaveBeenCalled();
+      expect(mockConnManager.broadcastToGame).not.toHaveBeenCalled();
+    });
+  });
+
   describe("reveal_reds", () => {
     it("reveals red wires and broadcasts turn_result with per-player wire views", async () => {
       const ws = mockSocket();
