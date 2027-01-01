@@ -28,22 +28,18 @@ export function timeoutPromptKind(
  * player — the timer ran out, not "you failed to act."
  */
 export function describeTimeout(kind: TimeoutPromptKind, playerName: string, isLocal: boolean): string {
-  if (isLocal) {
-    switch (kind) {
-      case "hit-freeze":
-        return "You went quiet — froze for the round.";
-      case "freeze-target":
-        return "You didn't choose — froze yourself.";
-      case "flip3-target":
-        return "You didn't choose — flipped 3 on yourself.";
-    }
-  }
   switch (kind) {
     case "hit-freeze":
-      return `${playerName}'s gone quiet — froze for the round.`;
+      return isLocal
+        ? "You went quiet — froze for the round."
+        : `${playerName}'s gone quiet — froze for the round.`;
     case "freeze-target":
-      return `${playerName} didn't choose — froze themself.`;
+      return isLocal
+        ? "You didn't choose — froze yourself."
+        : `${playerName} didn't choose — froze themself.`;
     case "flip3-target":
-      return `${playerName} didn't choose — flipped 3 on themself.`;
+      return isLocal
+        ? "You didn't choose — flipped 3 on yourself."
+        : `${playerName} didn't choose — flipped 3 on themself.`;
   }
 }
