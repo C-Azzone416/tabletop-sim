@@ -8,11 +8,8 @@
 # Build the checkout first with: npm run build:server
 set -eu
 root=$1; port=$2; runs=${3:-5}
-case "${DATABASE_URL:?set DATABASE_URL to a local disposable Postgres}" in
-  *localhost:5432*|*127.0.0.1:5432*) echo "refusing port 5432" >&2; exit 1 ;;
-  *localhost:*|*127.0.0.1:*) ;;
-  *) echo "needs a local database with an explicit port" >&2; exit 1 ;;
-esac
+: "${DATABASE_URL:?set DATABASE_URL to a local disposable Postgres}"
+node "$(dirname "$0")/local-database.mjs"
 
 now() { python3 -c 'import time; print(time.time())'; }
 tree_mb() { # resident memory of process $1 and all its descendants

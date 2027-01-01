@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { requireLocalDatabase } from './local-database.mjs';
 
 const [rootArg, urlArg, latencyArg = '5', runsArg = '15'] = process.argv.slice(2);
 if (!rootArg || !urlArg) throw new Error('usage: bench-server.ts <repo-root> <postgres-url> [latency-ms] [runs]');
@@ -21,10 +22,7 @@ const root = resolve(rootArg);
 const latencyMs = Number(latencyArg);
 const runs = Number(runsArg);
 
-const url = new URL(urlArg);
-if (!['localhost', '127.0.0.1'].includes(url.hostname) || !url.port || url.port === '5432') {
-  throw new Error('needs a local disposable Postgres with an explicit port other than 5432');
-}
+const url = requireLocalDatabase(urlArg);
 
 const load = async (path: string) => {
   const mod = await import(pathToFileURL(join(root, path)).href);
