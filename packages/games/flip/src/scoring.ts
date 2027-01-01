@@ -1,17 +1,5 @@
 import type { FlipCardInstance, FlipPlayerStatus, FlipScoreBreakdown } from './types';
 
-// Re-exported so existing importers of this module keep working; the type
-// itself lives in types.ts because FlipRoundResult references it (#396).
-export type { FlipScoreBreakdown };
-
-const MODIFIER_PLUS_VALUE: Readonly<Record<string, number>> = {
-  '+2': 2,
-  '+4': 4,
-  '+6': 6,
-  '+8': 8,
-  '+10': 10,
-};
-
 /** True once a hand holds 7 unique number-card values (the `0` counts; modifiers never do). */
 export function countUniqueNumbers(hand: readonly FlipCardInstance[]): number {
   const values = new Set<number>();
@@ -54,7 +42,7 @@ export function scoreHandBreakdown(
     if (card.kind === 'number') numbersSum += card.value;
     else if (card.kind === 'modifier') {
       if (card.modifier === 'x2') hasX2 = true;
-      else plusSum += MODIFIER_PLUS_VALUE[card.modifier]!;
+      else plusSum += Number(card.modifier); // '+4' reads as 4
     }
   }
 
