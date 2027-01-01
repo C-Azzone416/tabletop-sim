@@ -1,4 +1,5 @@
 import { sql } from './client.js';
+import type { FlipScoreBreakdownView } from '@tabletop/shared';
 
 // #361 — persistence for Flip (epic #358). Deliberately shape-agnostic about
 // the engine's state: the whole `FlipGameState` goes in and comes out as an
@@ -28,24 +29,6 @@ export async function getFlipGameState(gameId: string): Promise<unknown | null> 
   return rows.length > 0 ? rows[0].state : null;
 }
 
-/**
- * #365 — where a round's points came from. Mirrors the engine's scoring
- * breakdown; stored, not recomputed, so the scoreboard can never disagree
- * with the engine about a score it already awarded.
- *
- * `total` is the same number as the row's `score` column; it is duplicated
- * here so the blob is self-describing when read on its own.
- */
-export interface FlipScoreBreakdown {
-  numbersSum: number;
-  plusSum: number;
-  hasX2: boolean;
-  /** 15 or 0. Added after the multiplier and never doubled (#358). */
-  flip7Bonus: number;
-  total: number;
-  busted: boolean;
-}
-
 export interface FlipRoundScoreRow {
   gameId: string;
   roundNumber: number;
@@ -54,10 +37,13 @@ export interface FlipRoundScoreRow {
   busted: boolean;
   flip7: boolean;
   /**
+   * #365 — stored, not recomputed, so the scoreboard can never disagree with
+   * the engine about a score it already awarded.
+   *
    * Null for rounds scored before migration 017. Absence must degrade to
    * showing the plain total, never to hiding the row.
    */
-  breakdown: FlipScoreBreakdown | null;
+  breakdown: FlipScoreBreakdownView | null;
 }
 
 /**
@@ -74,7 +60,7 @@ export async function recordFlipRoundScores(
     score: number;
     busted: boolean;
     flip7: boolean;
-    breakdown?: FlipScoreBreakdown | null;
+    breakdown?: FlipScoreBreakdownView | null;
   }[],
 ): Promise<void> {
   for (const entry of scores) {
@@ -122,6 +108,6 @@ export async function getFlipRoundScores(gameId: string): Promise<FlipRoundScore
     score: row.score as number,
     busted: row.busted as boolean,
     flip7: row.flip7 as boolean,
-    breakdown: (row.breakdown ?? null) as FlipScoreBreakdown | null,
+    breakdown: (row.breakdown ?? null) as FlipScoreBreakdownView | null,
   }));
 }

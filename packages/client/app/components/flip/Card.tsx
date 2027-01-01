@@ -11,6 +11,7 @@
  * trigger a mandatory action and must read without colour.
  */
 
+import type { FlipActionKind } from "@tabletop/shared";
 import type { FlipCardInstance } from "./engine-types";
 
 // Literal class strings only — Tailwind's static scanner can't see a
@@ -32,16 +33,16 @@ const NUMBER_CLASS: Record<number, string> = {
   12: "bg-flip-num-12 text-flip-num-12-ink",
 };
 
-const ACTION_LABEL: Record<string, string> = {
-  freeze: "Freeze",
-  flip3: "Flip 3",
-  "second-chance": "2nd Chance",
-};
-
-const ACTION_ICON: Record<string, string> = {
-  freeze: "❄",
-  flip3: "↻",
-  "second-chance": "♥",
+// Colour is never the only signal (#369 ruling): icon + label always render
+// alongside the fill.
+const ACTION_FACE: Record<FlipActionKind, { label: string; icon: string; fill: string }> = {
+  freeze: { label: "Freeze", icon: "❄", fill: "bg-flip-freeze text-flip-freeze-ink" },
+  flip3: { label: "Flip 3", icon: "↻", fill: "bg-flip-flip3 text-flip-flip3-ink" },
+  "second-chance": {
+    label: "2nd Chance",
+    icon: "♥",
+    fill: "bg-flip-second-chance text-flip-second-chance-ink",
+  },
 };
 
 export interface CardProps {
@@ -71,26 +72,17 @@ export function Card({ card }: CardProps) {
     );
   }
 
-  // action card — colour is never the only signal (#369 ruling): icon +
-  // label always render alongside the fill.
-  const bgClass =
-    card.action === "freeze"
-      ? "bg-flip-freeze text-flip-freeze-ink"
-      : card.action === "flip3"
-        ? "bg-flip-flip3 text-flip-flip3-ink"
-        : "bg-flip-second-chance text-flip-second-chance-ink";
+  const { label, icon, fill } = ACTION_FACE[card.action];
 
   return (
     <div
       data-testid={`card-${card.id}`}
-      className={`flex h-20 w-14 flex-col items-center justify-center gap-1 rounded-cab border-2 border-outline text-center shadow-print-sm ${bgClass}`}
+      className={`flex h-20 w-14 flex-col items-center justify-center gap-1 rounded-cab border-2 border-outline text-center shadow-print-sm ${fill}`}
     >
       <span aria-hidden className="text-lg leading-none">
-        {ACTION_ICON[card.action]}
+        {icon}
       </span>
-      <span className="text-[10px] font-semibold leading-tight">
-        {ACTION_LABEL[card.action]}
-      </span>
+      <span className="text-[10px] font-semibold leading-tight">{label}</span>
     </div>
   );
 }

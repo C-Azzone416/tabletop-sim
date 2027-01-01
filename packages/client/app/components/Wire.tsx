@@ -11,27 +11,6 @@ interface WireProps {
   infoTokens: InfoToken[];
 }
 
-// #188 (Caroline's ruling, supersedes per-color backgrounds): every hidden
-// tile back is one uniform neutral — no color leak via background even for
-// your own rack, since the redacted broadcast (#187) means the client can no
-// longer assume it always has real color data to paint with. The color
-// signal moves entirely to the numeral instead.
-//
-// Wire identity has its own tokens (--wire-blue/-yellow/-red) as of
-// Caroline's 2026-08-02 ruling. It used to borrow the p2/p3/p1 seat colors,
-// which meant a wire could not be re-tinted without re-tinting a seat —
-// see DESIGN-APPENDIX §3, which now permits the wire inventory. The hexes
-// are unchanged by that split; only the ownership moved.
-function valueColorClass(color: WireType["color"]): string {
-  if (color === "blue") return "text-wire-blue";
-  if (color === "yellow") return "text-wire-yellow";
-  if (color === "red") return "text-wire-red";
-  // null — shouldn't be reachable when a value is actually being displayed,
-  // since color and value are redacted together (#187); kept as a safe
-  // fallback rather than asserting.
-  return "text-ink";
-}
-
 // Literal class strings per color, not interpolated — Tailwind's build-time
 // scanner matches class names as literal substrings of the source, so a
 // template-interpolated `border-wire-${color}` would never get generated.
@@ -72,35 +51,57 @@ const PENDING_TOKEN_HOVER_RING_CLASSES: Record<"blue" | "yellow" | "red", string
 // Literal class strings per color (see the PENDING_TOKEN_* comment above):
 // Tailwind's build-time scanner needs each full class name to appear
 // literally in the source, so these are keyed lookups, not interpolation.
-const WIRE_HUE_BORDER_CLASSES: Record<"blue" | "yellow" | "red", string> = {
-  blue: "border-wire-blue",
-  yellow: "border-wire-yellow",
-  red: "border-wire-red",
-};
-const WIRE_SELECTED_RING_CLASSES: Record<"blue" | "yellow" | "red", string> = {
-  blue: "ring-2 ring-wire-blue/50",
-  yellow: "ring-2 ring-wire-yellow/50",
-  red: "ring-2 ring-wire-red/50",
-};
-const WIRE_SELECTABLE_RING_CLASSES: Record<"blue" | "yellow" | "red", string> = {
-  blue: "ring-1 ring-wire-blue/25",
-  yellow: "ring-1 ring-wire-yellow/25",
-  red: "ring-1 ring-wire-red/25",
-};
-const WIRE_HOVER_RING_CLASSES: Record<"blue" | "yellow" | "red", string> = {
-  blue: "hover:ring-2 hover:ring-wire-blue/50",
-  yellow: "hover:ring-2 hover:ring-wire-yellow/50",
-  red: "hover:ring-2 hover:ring-wire-red/50",
-};
+//
 // A selectable/selected wire can have a redacted hue — an opponent's still-
 // hidden wire, targeted for a dual-cut guess (#187 redacts color alongside
 // value). There's no hue to amplify there, so emphasis falls back to the
 // same neutral --outline the tile already borders with, amplified the same
 // way a known hue would be.
-const NEUTRAL_SELECTED_BORDER = "border-outline";
-const NEUTRAL_SELECTED_RING = "ring-2 ring-outline/50";
-const NEUTRAL_SELECTABLE_RING = "ring-1 ring-outline/25";
-const NEUTRAL_HOVER_RING = "hover:ring-2 hover:ring-outline/50";
+//
+// #188 (Caroline's ruling, supersedes per-color backgrounds): every hidden
+// tile back is one uniform neutral — no color leak via background even for
+// your own rack, since the redacted broadcast (#187) means the client can no
+// longer assume it always has real color data to paint with. The color
+// signal moves entirely to the numeral instead.
+//
+// Wire identity has its own tokens (--wire-blue/-yellow/-red) as of
+// Caroline's 2026-08-02 ruling. It used to borrow the p2/p3/p1 seat colors,
+// which meant a wire could not be re-tinted without re-tinting a seat —
+// see DESIGN-APPENDIX §3, which now permits the wire inventory. The hexes
+// are unchanged by that split; only the ownership moved.
+const WIRE_HUE_CLASSES = {
+  blue: {
+    value: "text-wire-blue",
+    border: "border-wire-blue",
+    selected: "ring-2 ring-wire-blue/50",
+    selectable: "ring-1 ring-wire-blue/25",
+    hover: "hover:ring-2 hover:ring-wire-blue/50",
+  },
+  yellow: {
+    value: "text-wire-yellow",
+    border: "border-wire-yellow",
+    selected: "ring-2 ring-wire-yellow/50",
+    selectable: "ring-1 ring-wire-yellow/25",
+    hover: "hover:ring-2 hover:ring-wire-yellow/50",
+  },
+  red: {
+    value: "text-wire-red",
+    border: "border-wire-red",
+    selected: "ring-2 ring-wire-red/50",
+    selectable: "ring-1 ring-wire-red/25",
+    hover: "hover:ring-2 hover:ring-wire-red/50",
+  },
+  redacted: {
+    // Shouldn't be reachable when a value is actually being displayed, since
+    // color and value are redacted together (#187); kept as a safe fallback
+    // rather than asserting.
+    value: "text-ink",
+    border: "border-outline",
+    selected: "ring-2 ring-outline/50",
+    selectable: "ring-1 ring-outline/25",
+    hover: "hover:ring-2 hover:ring-outline/50",
+  },
+};
 
 // #190 (Caroline's ruling): yellow/red DO show their decimal as a tinted
 // numeral on the owner's own rack, same as blue shows its number — the
@@ -119,9 +120,6 @@ export function Wire({
   infoTokens,
 }: WireProps) {
   const isCut = wire.status === "cut";
-  // #156: server only redacts value for another player's *hidden* wire —
-  // `wire.value !== null` alone is the complete "safe to show" signal.
-  const showValue = wire.value !== null;
 
   // #173 (Caroline's ruling, amends #159 item 4): cut wires are public
   // info and get ONE treatment everywhere, with or without an info token —
@@ -132,9 +130,6 @@ export function Wire({
   // (placed face-up), so the pending treatment applies regardless of wire
   // ownership, not just the local player's rack.
   const infoToken = infoTokens[0];
-  const hasInfoToken = !!infoToken;
-  const hasPendingInfoToken = hasInfoToken && !isCut;
-  const displayValue = wire.value ?? infoToken?.value ?? null;
 
   // #200 (Caroline's ruling): a pending info token needs to read as a
   // placed token, not a revealed wire — a circular "back-of-tile" chip
@@ -147,16 +142,16 @@ export function Wire({
   // this exact mechanism rather than a new wire-protocol shape. Yellow has
   // no numeric identity during play, so its indicator is outline-only —
   // same circular chip language as the numbered blue token, no number shown.
-  if (hasPendingInfoToken) {
+  if (infoToken && !isCut) {
+    const displayValue = wire.value ?? infoToken.value;
     const isYellowIndicator = infoToken.value === "YELLOW";
     // Info tokens don't redact color — the value's decimal suffix already
     // encodes it (WIRE_MASTER_SET convention: .1=yellow, .5=red, whole=blue)
     // — so styling derives from the token value rather than wire.color,
     // which stays redacted to null for an opponent's still-hidden wire even
     // once a token reveals its value.
-    const tokenColor: "blue" | "yellow" | "red" = isYellowIndicator
-      ? "yellow"
-      : infoToken.value.endsWith(".1")
+    const tokenColor =
+      isYellowIndicator || infoToken.value.endsWith(".1")
         ? "yellow"
         : infoToken.value.endsWith(".5")
           ? "red"
@@ -169,7 +164,7 @@ export function Wire({
         data-wire-color={wire.color}
         data-wire-position={wire.rackPosition}
         data-wire-status={wire.status}
-        data-wire-value={displayValue ?? undefined}
+        data-wire-value={displayValue}
         className={`
           flex h-16 w-16 shrink-0 items-center justify-center
           rounded-full border-2 ${PENDING_TOKEN_RING_CLASSES[tokenColor]}
@@ -192,6 +187,7 @@ export function Wire({
   // an untouched hidden tile or a cut tile, so it gets its own treatment
   // rather than falling through to the plain hidden styling.
   const isRevealed = wire.status === "revealed";
+  const hue = WIRE_HUE_CLASSES[wire.color ?? "redacted"];
 
   // Border colour: cut/revealed own it outright; selection only repaints the
   // border on an otherwise-plain hidden tile, where nothing else is
@@ -202,9 +198,7 @@ export function Wire({
   } else if (isRevealed) {
     borderClass = "border-game-revealed";
   } else if (isSelected) {
-    borderClass = wire.color
-      ? WIRE_HUE_BORDER_CLASSES[wire.color]
-      : NEUTRAL_SELECTED_BORDER;
+    borderClass = hue.border;
   } else {
     borderClass = "border-outline/40";
   }
@@ -216,7 +210,6 @@ export function Wire({
     : isRevealed
       ? "bg-game-revealed/10"
       : "bg-game-table";
-  const valueTextClass = valueColorClass(wire.color);
 
   // Emphasis ring: the wire's own hue, amplified — layered on top of
   // whichever border colour won above, so revealed + selected together keep
@@ -224,20 +217,10 @@ export function Wire({
   const emphasisClass = isCut
     ? ""
     : isSelected
-      ? wire.color
-        ? WIRE_SELECTED_RING_CLASSES[wire.color]
-        : NEUTRAL_SELECTED_RING
+      ? hue.selected
       : isSelectable
-        ? wire.color
-          ? WIRE_SELECTABLE_RING_CLASSES[wire.color]
-          : NEUTRAL_SELECTABLE_RING
+        ? hue.selectable
         : "";
-  const hoverClass =
-    !isCut && onSelect
-      ? wire.color
-        ? WIRE_HOVER_RING_CLASSES[wire.color]
-        : NEUTRAL_HOVER_RING
-      : "";
 
   return (
     <button
@@ -246,17 +229,19 @@ export function Wire({
       data-wire-color={wire.color}
       data-wire-position={wire.rackPosition}
       data-wire-status={wire.status}
-      data-wire-value={showValue && displayValue !== null ? displayValue : undefined}
+      data-wire-value={wire.value ?? undefined}
       className={`
         relative flex flex-col items-center justify-center
         h-16 w-12 rounded-piece border-2 transition-all shadow-print-sm
         ${borderClass} ${bgClass} ${emphasisClass}
-        ${!isCut && onSelect ? `cursor-pointer press ${hoverClass}` : "cursor-default"}
+        ${!isCut && onSelect ? `cursor-pointer press ${hue.hover}` : "cursor-default"}
       `}
     >
-      {showValue && displayValue !== null && (
-        <span className={`text-lg font-bold ${valueTextClass}`}>
-          {displayValue}
+      {/* #156: server only redacts value for another player's *hidden* wire —
+          `wire.value !== null` alone is the complete "safe to show" signal. */}
+      {wire.value !== null && (
+        <span className={`text-lg font-bold ${hue.value}`}>
+          {wire.value}
         </span>
       )}
     </button>

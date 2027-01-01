@@ -1,6 +1,7 @@
 import { shuffleCards } from '@tabletop/shared';
 import { buildFlipDeck, FLIP_DECK_SIZE } from './deck';
-import { nextActiveSeatIndex } from './rules';
+import { nextActiveSeatIndex, requireValidPlayers } from './rules';
+import { countUniqueNumbers } from './scoring';
 import type {
   FlipCardDefinition,
   FlipCardInstance,
@@ -36,7 +37,8 @@ export interface FlipStateSpec {
   readonly random?: () => number;
 }
 
-function cardSignature(card: FlipCardDefinition): string {
+/** Identifies a card by what it is, ignoring its instance id. */
+export function cardSignature(card: FlipCardDefinition): string {
   if (card.kind === 'number') return `number:${card.value}`;
   if (card.kind === 'modifier') return `modifier:${card.modifier}`;
   return `action:${card.action}`;
@@ -63,16 +65,6 @@ function remainingCanonicalPool(placed: readonly FlipCardDefinition[]): FlipCard
   return remaining;
 }
 
-function handHasImpossibleDuplicateNumber(hand: readonly FlipCardInstance[]): boolean {
-  const seen = new Set<number>();
-  for (const card of hand) {
-    if (card.kind !== 'number') continue;
-    if (seen.has(card.value)) return true;
-    seen.add(card.value);
-  }
-  return false;
-}
-
 /**
  * Builds a FlipGameState directly at an arbitrary point in a round or game,
  * validating the invariants normal play guarantees by construction (deck
@@ -82,16 +74,8 @@ function handHasImpossibleDuplicateNumber(hand: readonly FlipCardInstance[]): bo
  * startRound/hit/freeze/chooseFreezeTarget/chooseFlip3Target instead.
  */
 export function buildFlipGameState(spec: FlipStateSpec): FlipGameState {
-  // #436 — see the identical note on startFlipGame in game.ts: deliberately
-  // left at 2, since this is a rules bound, not the product's registry
-  // policy (which floors at 3 and is the actual, reachable gate).
-  if (spec.players.length < 2 || spec.players.length > 5) {
-    throw new RangeError('Flip requires between two and five players');
-  }
+  requireValidPlayers(spec.players);
   const knownIds = new Set(spec.players.map((player) => player.id));
-  if (knownIds.size !== spec.players.length) {
-    throw new Error('player ids must be unique');
-  }
 
   const dealerIndex = spec.dealerIndex ?? 0;
   if (!Number.isInteger(dealerIndex) || dealerIndex < 0 || dealerIndex >= spec.players.length) {
@@ -144,7 +128,8 @@ export function buildFlipGameState(spec: FlipStateSpec): FlipGameState {
   }
 
   for (const player of players) {
-    if (handHasImpossibleDuplicateNumber(player.hand)) {
+    const numberCards = player.hand.filter((card) => card.kind === 'number');
+    if (countUniqueNumbers(player.hand) !== numberCards.length) {
       throw new Error(`player ${player.id} holds a duplicate number card — an impossible hand`);
     }
     const secondChanceCount = player.hand.filter(

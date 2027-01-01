@@ -1,4 +1,24 @@
-import type { FlipCardInstance, FlipPlayerState } from './types';
+import type { FlipCardInstance, FlipPlayer, FlipPlayerState } from './types';
+
+export function requireValidPlayers(players: readonly FlipPlayer[]): void {
+  // #436 — deliberately left at 2, not raised to match the platform
+  // registry's floor of 3. This package is a rules implementation: Flip's
+  // rules genuinely work at 2 players, which is a true property of the
+  // game. The registry's minimum of 3 is product policy, not a rule, and
+  // belongs at that layer (@tabletop/shared's game-registry.ts) — encoding
+  // it here would conflate the two. engine.createGame validates every
+  // create_game against the registry's [min,max] before a room ever
+  // reaches startFlipGame (both the WS handler and /dev/seed funnel
+  // through it), so there is no reachable path to a 2-player Flip room
+  // regardless of this being more permissive. Do not "fix" this to 3 in a
+  // future dead-code/consistency sweep.
+  if (players.length < 2 || players.length > 5) {
+    throw new RangeError('Flip requires between two and five players');
+  }
+  if (new Set(players.map((player) => player.id)).size !== players.length) {
+    throw new Error('player ids must be unique');
+  }
+}
 
 /** True if `hand` already contains a number card equal to `value`. */
 export function isDuplicateNumber(hand: readonly FlipCardInstance[], value: number): boolean {

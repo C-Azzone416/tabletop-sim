@@ -4,25 +4,10 @@ export type FlipModifierValue = (typeof FLIP_MODIFIER_VALUES)[number];
 export const FLIP_ACTION_KINDS = ['freeze', 'flip3', 'second-chance'] as const;
 export type FlipActionKind = (typeof FLIP_ACTION_KINDS)[number];
 
-export interface FlipNumberCardDefinition {
-  readonly kind: 'number';
-  readonly value: FlipNumberValue;
-}
-
-export interface FlipModifierCardDefinition {
-  readonly kind: 'modifier';
-  readonly modifier: FlipModifierValue;
-}
-
-export interface FlipActionCardDefinition {
-  readonly kind: 'action';
-  readonly action: FlipActionKind;
-}
-
 export type FlipCardDefinition =
-  | FlipNumberCardDefinition
-  | FlipModifierCardDefinition
-  | FlipActionCardDefinition;
+  | { readonly kind: 'number'; readonly value: FlipNumberValue }
+  | { readonly kind: 'modifier'; readonly modifier: FlipModifierValue }
+  | { readonly kind: 'action'; readonly action: FlipActionKind };
 
 /** Unique within one game's persistent shoe/discard pile. */
 export type FlipCardInstance = FlipCardDefinition & { readonly id: string };
@@ -99,7 +84,7 @@ export interface FlipResolutionEvent {
 /**
  * How a round score was arrived at. Lives here rather than in scoring.ts
  * because FlipRoundResult references it (#396) and scoring.ts imports this
- * module; scoring.ts re-exports the name for existing importers.
+ * module.
  */
 export interface FlipScoreBreakdown {
   readonly numbersSum: number;

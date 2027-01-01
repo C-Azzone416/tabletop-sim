@@ -50,18 +50,14 @@ export function PlayerRack({
       }`}
     >
       {wires.map((wire) => {
-        const isSelected =
-          (selectedWireId != null && selectedWireId === wire.id) ||
-          (selectedWireIds != null && selectedWireIds.includes(wire.id));
-        const isSelectable =
-          selectableWireIds != null && selectableWireIds.includes(wire.id);
+        const isSelected = selectedWireId === wire.id || !!selectedWireIds?.includes(wire.id);
         return (
           <Wire
             key={wire.id}
             wire={wire}
             isLocal={isLocal}
             isSelected={isSelected}
-            isSelectable={isSelectable}
+            isSelectable={!!selectableWireIds?.includes(wire.id)}
             onSelect={
               onSelectWire ? () => onSelectWire(wire.id) : undefined
             }

@@ -51,14 +51,10 @@ export function drawFromShoe(
   discard: readonly FlipCardInstance[],
   random: () => number,
 ): FlipDrawResult {
-  if (shoe.length > 0) {
-    const [card, ...rest] = shoe;
-    return { card: card!, shoe: rest, discard };
-  }
-  if (discard.length === 0) {
+  const reshuffle = shoe.length === 0;
+  if (reshuffle && discard.length === 0) {
     throw new Error('cannot draw: shoe and discard are both empty');
   }
-  const reshuffled = shuffleCards(discard, random);
-  const [card, ...rest] = reshuffled;
-  return { card: card!, shoe: rest, discard: [] };
+  const [card, ...rest] = reshuffle ? shuffleCards(discard, random) : shoe;
+  return { card: card!, shoe: rest, discard: reshuffle ? [] : discard };
 }

@@ -2,10 +2,13 @@ import { randomInt } from 'node:crypto';
 import { MISSION_CONFIGS, WIRE_MASTER_SET, getGameById, shuffleCards } from '@tabletop/shared';
 import type { MissionConfig, WireColor } from '@tabletop/shared';
 
-export interface DealedWire {
-  playerId: string;
+interface DeckWire {
   value: string;
   color: WireColor;
+}
+
+export interface DealedWire extends DeckWire {
+  playerId: string;
   rackPosition: number;
 }
 
@@ -92,19 +95,19 @@ export function drawColorGroup(color: 'yellow' | 'red', group: ColorWireGroupInp
  * the single yellow/red tile — never got dealt at all.
  */
 export interface BuildDeckResult {
-  deck: { value: string; color: WireColor }[];
+  deck: DeckWire[];
   /**
    * #215 groundwork — the full M-value candidate pool for any group with a
    * genuine partial-knowledge draw (candidatePoolSize > count). Empty for
    * every group without one (the normal case today — candidates equal
    * dealt by construction, nothing extra to advertise).
    */
-  candidates: { value: string; color: WireColor }[];
+  candidates: DeckWire[];
 }
 
 export function buildDeck(config: MissionConfig, capacity: number): BuildDeckResult {
-  const deck: { value: string; color: WireColor }[] = [];
-  const candidates: { value: string; color: WireColor }[] = [];
+  const deck: DeckWire[] = [];
+  const candidates: DeckWire[] = [];
 
   let guaranteedCount = 0;
   for (const group of config.wireGroups) {
@@ -124,7 +127,7 @@ export function buildDeck(config: MissionConfig, capacity: number): BuildDeckRes
     );
   }
 
-  const bluePool: { value: string; color: WireColor }[] = [];
+  const bluePool: DeckWire[] = [];
   for (const group of config.wireGroups) {
     if (group.color !== 'blue') continue;
     for (const v of group.values) {
@@ -197,9 +200,9 @@ export function computeWireCounts(totalWires: number, playerCount: number): numb
     // playerCount — this is what makes the captain absorb the extra tray
     // at 3 players and the largest tray at 5.
     const traysThisPlayer = traysPerPlayerBase + (p < traysPerPlayerRemainder ? 1 : 0);
-    let sum = 0;
-    for (let t = 0; t < traysThisPlayer; t++) sum += traySizes[trayIndex++];
-    counts.push(sum);
+    const trays = traySizes.slice(trayIndex, trayIndex + traysThisPlayer);
+    trayIndex += traysThisPlayer;
+    counts.push(trays.reduce((sum, size) => sum + size, 0));
   }
   return counts;
 }
@@ -218,7 +221,7 @@ export function computeWireCounts(totalWires: number, playerCount: number): numb
 export interface DealWiresResult {
   wires: DealedWire[];
   /** #215 groundwork — see BuildDeckResult. Empty for every mission today. */
-  candidates: { value: string; color: WireColor }[];
+  candidates: DeckWire[];
 }
 
 export function dealWires(playerIds: string[], captainId: string, missionNumber: number = 1): DealWiresResult {
@@ -230,6 +233,9 @@ export function dealWires(playerIds: string[], captainId: string, missionNumber:
   if (playerCount < 1 || playerCount > maxPlayers) {
     throw new Error(`Invalid player count: ${playerCount}. Must be 1-${maxPlayers}.`);
   }
+  // Without this, an unseated captain would take the first tray and the
+  // deal would come back short, with no error.
+  if (!playerIds.includes(captainId)) throw new Error('The captain must be one of the players');
 
   const config = MISSION_CONFIGS[missionNumber];
   if (!config) {
@@ -259,37 +265,18 @@ export function dealWires(playerIds: string[], captainId: string, missionNumber:
   const capacity = [...wireCounts.values()].reduce((sum, n) => sum + n, 0);
   const { deck: builtDeck, candidates } = buildDeck(config, capacity);
   const deck = shuffle(builtDeck);
-  const playerWires: Map<string, { value: string; color: WireColor }[]> = new Map();
-
-  for (const pid of playerIds) {
-    playerWires.set(pid, []);
-  }
 
   // Deal from the shuffled deck — sized to exactly `capacity` (#220), so
-  // this exhausts the whole deck with nothing left undealt.
-  let deckIndex = 0;
-  for (const pid of playerIds) {
-    const count = wireCounts.get(pid)!;
-    const hand = playerWires.get(pid)!;
-    for (let i = 0; i < count; i++) {
-      hand.push(deck[deckIndex++]);
-    }
-  }
-
-  // Single ascending numeric sort per player rack — no color grouping.
-  const result: DealedWire[] = [];
-  for (const pid of playerIds) {
-    const hand = playerWires.get(pid)!;
+  // this exhausts the whole deck with nothing left undealt. Each rack is a
+  // single ascending numeric sort — no color grouping.
+  const wires: DealedWire[] = [];
+  let dealtCount = 0;
+  for (const playerId of playerIds) {
+    const hand = deck.slice(dealtCount, dealtCount + wireCounts.get(playerId)!);
+    dealtCount += hand.length;
     hand.sort((a, b) => Number(a.value) - Number(b.value));
-    hand.forEach((wire, index) => {
-      result.push({
-        playerId: pid,
-        value: wire.value,
-        color: wire.color,
-        rackPosition: index + 1,
-      });
-    });
+    hand.forEach((wire, index) => wires.push({ ...wire, playerId, rackPosition: index + 1 }));
   }
 
-  return { wires: result, candidates };
+  return { wires, candidates };
 }

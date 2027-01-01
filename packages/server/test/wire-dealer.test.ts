@@ -15,6 +15,10 @@ describe("wire-dealer", () => {
       expect(p2Wires).toHaveLength(12);
     });
 
+    it("Given a captain who is not seated, When dealing, Then it fails instead of dealing short racks", () => {
+      expect(() => dealWires(["p1", "p2", "p3"], "ghost", 1)).toThrow("The captain must be one of the players");
+    });
+
     it("deals 24 wires for 3 players (captain gets 12, others get 6)", () => {
       const { wires } = dealWires(["p1", "p2", "p3"], "p1");
       expect(wires).toHaveLength(24);
@@ -283,6 +287,14 @@ describe("wire-dealer", () => {
       for (const count of indexCounts.values()) {
         expect(count).toBeGreaterThan(ITERATIONS * 0.1);
       }
+    });
+
+    it("Given a pool of all 11 singletons, When drawn, Then every one is offered once", () => {
+      const { dealt, candidates } = drawColorGroup("red", { count: 11, candidatePoolSize: 11 });
+
+      const all = Array.from({ length: 11 }, (_, i) => `${i + 1}.5`);
+      expect([...candidates].sort()).toEqual([...all].sort());
+      expect([...dealt].sort()).toEqual([...all].sort());
     });
 
     it("throws if candidatePoolSize exceeds the 11-singleton master set", () => {

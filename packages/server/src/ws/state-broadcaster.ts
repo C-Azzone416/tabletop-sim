@@ -1,4 +1,4 @@
-import type { Game, Wire, ServerMessage } from '@tabletop/shared';
+import type { Game, Wire } from '@tabletop/shared';
 import type { FlipGameState } from '@tabletop/game-flip';
 import * as wiresDb from '../db/wires.js';
 import * as tokensDb from '../db/tokens.js';
@@ -53,8 +53,7 @@ async function broadcastFlipGameState(
   game: Game,
 ): Promise<void> {
   const players = await playersDb.getPlayersByGameId(gameId);
-  const stored = await flipGamesDb.getFlipGameState(gameId);
-  const state = stored as FlipGameState | null;
+  const state = await flipGamesDb.getFlipGameState(gameId) as FlipGameState | null;
   // Complete the reads before replacing the current deadline or timer.
   const scores = state ? await flipGamesDb.getFlipRoundScores(gameId) : [];
 
@@ -130,18 +129,9 @@ async function broadcastFlipGameState(
   // joined_game; omitting this here left a non-captain's actually-rendered
   // client with no way to ever receive the captain's live pick.
   const lobbyConfig = getLobbyConfig(gameId);
-  const gameSockets = getGameSockets(gameId);
 
-  for (const [playerId] of gameSockets) {
-    const message: ServerMessage = {
-      type: 'game_state',
-      game,
-      players,
-      localPlayerId: playerId,
-      flip,
-      lobbyConfig,
-    };
-    sendToPlayer(gameId, playerId, message);
+  for (const localPlayerId of getGameSockets(gameId).keys()) {
+    sendToPlayer(gameId, localPlayerId, { type: 'game_state', game, players, localPlayerId, flip, lobbyConfig });
   }
 }
 
@@ -228,21 +218,17 @@ async function projectGameState(gameId: string, game: Game): Promise<void> {
   // receives.
   const lobbyConfig = getLobbyConfig(gameId);
 
-  const gameSockets = getGameSockets(gameId);
-
-  for (const [playerId] of gameSockets) {
-    const playerWires = buildPlayerView(wires, playerId);
-    const message: ServerMessage = {
+  for (const localPlayerId of getGameSockets(gameId).keys()) {
+    sendToPlayer(gameId, localPlayerId, {
       type: 'game_state',
       game,
       players,
-      wires: playerWires,
+      wires: buildPlayerView(wires, localPlayerId),
       infoTokens,
       validationTokens,
-      localPlayerId: playerId,
+      localPlayerId,
       candidates,
       lobbyConfig,
-    };
-    sendToPlayer(gameId, playerId, message);
+    });
   }
 }

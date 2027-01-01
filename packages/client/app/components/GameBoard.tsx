@@ -59,10 +59,10 @@ export function GameBoard({
 
   const [actionMode, setActionMode] = useState<ActionMode>("idle");
 
-  // Step 1: dual cut — which wire was clicked + guess popup state
+  // Step 1: dual cut — which wire was clicked (the guess popup is open while
+  // one is set) + the guess typed so far
   const [dualCutWireId, setDualCutWireId] = useState<string | null>(null);
   const [dualCutGuess, setDualCutGuess] = useState("");
-  const [dualCutGuessOpen, setDualCutGuessOpen] = useState(false);
 
   // Solo Cut: up to 2 selected wire IDs
   const [soloCutSelected, setSoloCutSelected] = useState<string[]>([]);
@@ -71,7 +71,6 @@ export function GameBoard({
     setActionMode("idle");
     setDualCutWireId(null);
     setDualCutGuess("");
-    setDualCutGuessOpen(false);
     setSoloCutSelected([]);
   };
 
@@ -79,7 +78,6 @@ export function GameBoard({
   const handleOpponentWireClick = (wireId: string) => {
     setDualCutWireId(wireId);
     setDualCutGuess("");
-    setDualCutGuessOpen(true);
   };
 
   const handleDualCutGuessSubmit = () => {
@@ -92,7 +90,6 @@ export function GameBoard({
   const handleDualCutGuessCancel = () => {
     setDualCutWireId(null);
     setDualCutGuess("");
-    setDualCutGuessOpen(false);
   };
 
   // Solo Cut handlers
@@ -104,48 +101,31 @@ export function GameBoard({
     });
   };
 
-  const soloCutMatchStatus = (): "idle" | "valid" | "mismatch" => {
-    if (soloCutSelected.length < 2) return "idle";
-    const w1 = wires.find((w) => w.id === soloCutSelected[0]);
-    const w2 = wires.find((w) => w.id === soloCutSelected[1]);
-    if (w1?.value != null && w1.value === w2?.value) return "valid";
-    return "mismatch";
-  };
+  const [soloCutValue1, soloCutValue2] = soloCutSelected.map(
+    (id) => wires.find((w) => w.id === id)?.value ?? null,
+  );
+  const soloCutMatches = soloCutValue1 != null && soloCutValue1 === soloCutValue2;
 
   const handleSoloCutConfirm = () => {
-    if (soloCutSelected.length === 2 && soloCutMatchStatus() === "valid") {
-      const w = wires.find((w) => w.id === soloCutSelected[0]);
-      if (w?.value != null) {
-        onSoloCut(String(w.value));
-        resetAction();
-      }
+    if (soloCutMatches) {
+      onSoloCut(soloCutValue1);
+      resetAction();
     }
   };
 
   // Dual cut state derivations
   const isProposer = pendingDualCut?.proposingPlayerId === localPlayerId;
   const isTarget = pendingDualCut?.targetPlayerId === localPlayerId;
-  const pendingTargetPlayer = pendingDualCut
-    ? players.find((p) => p.id === pendingDualCut.targetPlayerId)
-    : null;
-  const pendingProposerPlayer = pendingDualCut
-    ? players.find((p) => p.id === pendingDualCut.proposingPlayerId)
-    : null;
-  const dualCutTargetWire = dualCutWireId
-    ? wires.find((w) => w.id === dualCutWireId)
-    : null;
-  const dualCutTargetOwner = dualCutTargetWire
-    ? players.find((p) => p.id === dualCutTargetWire.playerId)
-    : null;
+  const pendingTargetPlayer = players.find((p) => p.id === pendingDualCut?.targetPlayerId);
+  const pendingProposerPlayer = players.find((p) => p.id === pendingDualCut?.proposingPlayerId);
+  const dualCutTargetWire = wires.find((w) => w.id === dualCutWireId);
+  const dualCutTargetOwner = players.find((p) => p.id === dualCutTargetWire?.playerId);
 
   // Step 3: proposer picks own wire after correct guess
   const isCompletingDualCut = !!(pendingDualCutCorrect && isProposer);
   const localWires = wires
     .filter((w) => w.playerId === localPlayerId && w.status === "hidden")
     .sort((a, b) => a.rackPosition - b.rackPosition);
-
-  // Hide action panel while a dual cut is in flight (pending or completing)
-  const dualCutInFlight = !!(pendingDualCut || isCompletingDualCut);
 
   return (
     // pt-14 clears the fixed JoinCodeBadge (top-4 left-4) — GameClient
@@ -277,20 +257,17 @@ export function GameBoard({
                       ? handleOwnWireClick
                       : undefined
                 }
-                infoTokens={infoTokens.filter((t) =>
-                  playerWires.some((w) => w.id === t.wireId)
-                )}
+                infoTokens={infoTokens}
               />
             </div>
           );
         })}
       </div>
 
-      {/* Action panel — hidden while a dual cut is in flight */}
-      {!dualCutInFlight && (
+      {/* Action panel — hidden while a dual cut is in flight (pending or completing) */}
+      {!pendingDualCut && (
         <ActionPanel
           isMyTurn={isMyTurn}
-          players={players}
           wires={wires}
           localPlayerId={localPlayerId}
           doubleDetectorUsed={localPlayer?.doubleDetectorUsed ?? false}
@@ -299,7 +276,9 @@ export function GameBoard({
           onSetMode={setActionMode}
           onCancel={resetAction}
           soloCutSelectedCount={soloCutSelected.length}
-          soloCutMatchStatus={soloCutMatchStatus()}
+          soloCutMatchStatus={
+            soloCutSelected.length < 2 ? "idle" : soloCutMatches ? "valid" : "mismatch"
+          }
           onSoloCutConfirm={handleSoloCutConfirm}
           onDoubleDetector={onDoubleDetector}
           onRevealReds={onRevealReds}
@@ -307,7 +286,7 @@ export function GameBoard({
       )}
 
       {/* Step 1: Dual Cut guess popup (proposer enters value guess) */}
-      {dualCutGuessOpen && dualCutTargetWire && dualCutTargetOwner && (
+      {dualCutTargetWire && dualCutTargetOwner && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
           onClick={handleDualCutGuessCancel}

@@ -32,8 +32,7 @@ export interface PgErrorLike {
 // if the string doesn't parse as a URL.
 export function redactDatabaseUrl(url: string): string {
   try {
-    const parsed = new URL(url);
-    return parsed.hostname || '(empty host)';
+    return new URL(url).hostname || '(empty host)';
   } catch {
     return '(unparseable connection string)';
   }
@@ -49,19 +48,11 @@ export function formatMigrationFailure(filename: string, err: unknown): string {
   if (e.code) lines.push(`  SQLSTATE: ${e.code}`);
   lines.push(`  message: ${e.message ?? String(err)}`);
 
-  const diagnosticFields: Array<[string, keyof PgErrorLike]> = [
-    ['detail', 'detail'],
-    ['hint', 'hint'],
-    ['position', 'position'],
-    ['where', 'where'],
-    ['schema', 'schema'],
-    ['table', 'table'],
-    ['column', 'column'],
-    ['constraint', 'constraint'],
-  ];
-  for (const [label, key] of diagnosticFields) {
-    const value = e[key];
-    if (value) lines.push(`  ${label}: ${value}`);
+  const diagnosticFields = [
+    'detail', 'hint', 'position', 'where', 'schema', 'table', 'column', 'constraint',
+  ] as const;
+  for (const field of diagnosticFields) {
+    if (e[field]) lines.push(`  ${field}: ${e[field]}`);
   }
 
   if (e.stack) lines.push(e.stack);

@@ -17,18 +17,6 @@ import { BustNotice } from "./BustNotice";
 import type { FlipGameState as EngineFlipGameState } from "./engine-types";
 import type { FlipResolutionEventView, FlipTableView } from "@tabletop/shared";
 
-// #396 — FlipTableView.players already carries `id`/`name`/`rounds` in the
-// exact shape FlipScoreboard wants (see the issue's payload spec, matched
-// field-for-field by #398's FlipPlayerView/FlipRoundScoreView). No adapter
-// beyond narrowing the array — resist the urge to reshape this again.
-function toScoreboardPlayers(players: FlipTableView["players"]) {
-  return players.map((player) => ({
-    id: player.id,
-    name: player.name,
-    rounds: player.rounds,
-  }));
-}
-
 export interface FlipGameRootProps {
   flip: FlipTableView;
   localPlayerId: string;
@@ -65,18 +53,10 @@ function toEngineGameState(view: FlipTableView): EngineFlipGameState {
     view.players.findIndex((player) => player.id === view.dealerId),
   );
   return {
-    players: view.players,
+    ...view,
     dealerIndex,
-    roundNumber: view.roundNumber,
     shoe: Array.from({ length: view.shoeRemaining }, () => PLACEHOLDER_CARD),
     discard: Array.from({ length: view.discardCount }, () => PLACEHOLDER_CARD),
-    phase: view.phase,
-    turnPlayerId: view.turnPlayerId,
-    pendingAction: view.pendingAction,
-    flip3Stack: view.flip3Stack,
-    lastRoundResult: view.lastRoundResult,
-    winnerId: view.winnerId,
-    resolutionLog: view.resolutionLog,
   };
 }
 
@@ -138,7 +118,7 @@ export function FlipGameRoot({
         {bustNotice}
         <div data-testid="flip-game-over" className="flex flex-col items-center gap-4 p-6 text-center">
           <p className="text-lg font-bold text-ink">{winner ? `${winner.name} wins!` : "Game over"}</p>
-          <FlipScoreboard players={toScoreboardPlayers(flip.players)} />
+          <FlipScoreboard players={flip.players} />
         </div>
       </>
     );
@@ -169,7 +149,7 @@ export function FlipGameRoot({
               since that field's exact semantics at this phase aren't ours
               to assume. */}
           {flip.players.some((p) => p.rounds.length > 0) && (
-            <FlipScoreboard players={toScoreboardPlayers(flip.players)} />
+            <FlipScoreboard players={flip.players} />
           )}
         </div>
       </>

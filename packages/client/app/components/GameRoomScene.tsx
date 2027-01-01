@@ -22,6 +22,15 @@ const MEEPLES: Array<{ x: number; y: number; gradient: string }> = [
   { x: 600, y: 508, gradient: "grs-meeple-grape" },
 ];
 
+function VerticalGradient({ id, from, to }: { id: string; from: string; to: string }) {
+  return (
+    <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stopColor={from} />
+      <stop offset="1" stopColor={to} />
+    </linearGradient>
+  );
+}
+
 export function GameRoomScene() {
   return (
     <svg
@@ -39,18 +48,9 @@ export function GameRoomScene() {
           .grs-bulb:nth-child(even) { animation: bulb-off 2s ease-in-out infinite; }
         `}</style>
 
-        <linearGradient id="grs-wall" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="var(--scene-wall-top)" />
-          <stop offset="1" stopColor="var(--scene-wall-bottom)" />
-        </linearGradient>
-        <linearGradient id="grs-floor" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="var(--scene-floor-far)" />
-          <stop offset="1" stopColor="var(--scene-floor-near)" />
-        </linearGradient>
-        <linearGradient id="grs-wood" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="var(--scene-wood-light)" />
-          <stop offset="1" stopColor="var(--scene-wood-dark)" />
-        </linearGradient>
+        <VerticalGradient id="grs-wall" from="var(--scene-wall-top)" to="var(--scene-wall-bottom)" />
+        <VerticalGradient id="grs-floor" from="var(--scene-floor-far)" to="var(--scene-floor-near)" />
+        <VerticalGradient id="grs-wood" from="var(--scene-wood-light)" to="var(--scene-wood-dark)" />
         <radialGradient id="grs-lampglow" cx="0.5" cy="0.5" r="0.9">
           <stop offset="0" stopColor="var(--scene-lamp-glow)" stopOpacity="0.4" />
           <stop offset="1" stopColor="var(--scene-lamp-glow)" stopOpacity="0" />
@@ -60,10 +60,7 @@ export function GameRoomScene() {
           <stop offset="0.6" stopColor="var(--scene-table-top-2)" />
           <stop offset="1" stopColor="var(--scene-table-top-3)" />
         </radialGradient>
-        <linearGradient id="grs-tableside" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="var(--scene-table-side-top)" />
-          <stop offset="1" stopColor="var(--scene-table-side-bottom)" />
-        </linearGradient>
+        <VerticalGradient id="grs-tableside" from="var(--scene-table-side-top)" to="var(--scene-table-side-bottom)" />
         <filter id="grs-soft" x="-40%" y="-40%" width="180%" height="180%">
           <feDropShadow dx="0" dy="10" stdDeviation="10" floodColor="var(--scene-shadow-ink)" floodOpacity="0.35" />
         </filter>
@@ -74,26 +71,11 @@ export function GameRoomScene() {
         {/* one gradient per seat hue — a shared gradient can't be recolored
             per <use> instance, since <stop> lives outside the use's shadow
             tree and never sees a custom property set on the <use> itself */}
-        <linearGradient id="grs-meeple-red" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="var(--scene-meeple-red-light)" />
-          <stop offset="1" stopColor="var(--scene-meeple-red-dark)" />
-        </linearGradient>
-        <linearGradient id="grs-meeple-sky" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="var(--scene-meeple-sky-light)" />
-          <stop offset="1" stopColor="var(--scene-meeple-sky-dark)" />
-        </linearGradient>
-        <linearGradient id="grs-meeple-sun" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="var(--scene-meeple-sun-light)" />
-          <stop offset="1" stopColor="var(--scene-meeple-sun-dark)" />
-        </linearGradient>
-        <linearGradient id="grs-meeple-grass" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="var(--scene-meeple-grass-light)" />
-          <stop offset="1" stopColor="var(--scene-meeple-grass-dark)" />
-        </linearGradient>
-        <linearGradient id="grs-meeple-grape" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="var(--scene-meeple-grape-light)" />
-          <stop offset="1" stopColor="var(--scene-meeple-grape-dark)" />
-        </linearGradient>
+        <VerticalGradient id="grs-meeple-red" from="var(--scene-meeple-red-light)" to="var(--scene-meeple-red-dark)" />
+        <VerticalGradient id="grs-meeple-sky" from="var(--scene-meeple-sky-light)" to="var(--scene-meeple-sky-dark)" />
+        <VerticalGradient id="grs-meeple-sun" from="var(--scene-meeple-sun-light)" to="var(--scene-meeple-sun-dark)" />
+        <VerticalGradient id="grs-meeple-grass" from="var(--scene-meeple-grass-light)" to="var(--scene-meeple-grass-dark)" />
+        <VerticalGradient id="grs-meeple-grape" from="var(--scene-meeple-grape-light)" to="var(--scene-meeple-grape-dark)" />
         {/* body path has no fill of its own — it inherits whatever `fill` the
             <use> element sets, so one symbol serves every seat color */}
         <symbol id="grs-meeple" viewBox="-16 -30 32 60">

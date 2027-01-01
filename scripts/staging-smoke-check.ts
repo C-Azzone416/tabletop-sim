@@ -45,21 +45,25 @@
  *
  * Usage: npx tsx scripts/staging-smoke-check.ts <serverUrl> <clientUrl> [apiAccessKey]
  */
+import { setTimeout as sleep } from 'timers/promises';
 
 const [serverUrl, clientUrl, apiAccessKey] = process.argv.slice(2);
 
+function fail(message: string): never {
+  console.error(`FAIL: ${message}`);
+  process.exit(1);
+}
+
 if (!serverUrl || !clientUrl) {
   console.error('Usage: npx tsx scripts/staging-smoke-check.ts <serverUrl> <clientUrl> [apiAccessKey]');
-  console.error(`FAIL: missing ${[!serverUrl && 'server URL', !clientUrl && 'client URL'].filter(Boolean).join(' and ')}.`);
-  process.exit(1);
+  fail(`missing ${[!serverUrl && 'server URL', !clientUrl && 'client URL'].filter(Boolean).join(' and ')}.`);
 }
 
 let stagingOrigin = '';
 try {
   stagingOrigin = new URL(clientUrl).origin;
 } catch {
-  console.error(`FAIL: client URL is not a valid URL: ${clientUrl}`);
-  process.exit(1);
+  fail(`client URL is not a valid URL: ${clientUrl}`);
 }
 
 if (!apiAccessKey) {
@@ -69,9 +73,7 @@ if (!apiAccessKey) {
   );
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
+const apiKeyHeaders: Record<string, string> = apiAccessKey ? { 'x-api-key': apiAccessKey } : {};
 
 // Render's free/starter-tier cold start can take up to ~50s. 6 attempts with
 // this backoff schedule covers that with margin (total wait ~63s) without
@@ -94,11 +96,10 @@ async function waitForHealthy(): Promise<void> {
       await sleep(HEALTH_RETRY_DELAYS_MS[attempt]);
     }
   }
-  console.error(
-    `FAIL: ${serverUrl}/health did not respond OK after ${HEALTH_RETRY_DELAYS_MS.length + 1} attempts ` +
+  fail(
+    `${serverUrl}/health did not respond OK after ${HEALTH_RETRY_DELAYS_MS.length + 1} attempts ` +
     `(~${Math.round(HEALTH_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0) / 1000)}s of retries) — server is not reachable/healthy.`
   );
-  process.exit(1);
 }
 
 // Each page with text only it renders. /dev is a 404 unless dev tools are
@@ -128,23 +129,24 @@ function referencedAssets(html: string, pageUrl: string): { scripts: string[]; s
   return { scripts, stylesheets };
 }
 
+// Redirects are not followed: a sign-in wall answering 200 is not the site.
+function load(url: string, label = url): Promise<Response> {
+  return fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(30_000) }).catch((err) =>
+    fail(`${label} did not load: ${err instanceof Error ? err.message : err}`)
+  );
+}
+
 async function checkAsset(url: string): Promise<void> {
-  const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(30_000) }).catch((err) => {
-    console.error(`FAIL: asset ${url} did not load: ${err instanceof Error ? err.message : err}`);
-    process.exit(1);
-  });
+  const res = await load(url, `asset ${url}`);
   if (res.status !== 200) {
-    console.error(`FAIL: asset ${url} -> ${res.status}, expected 200.`);
-    process.exit(1);
+    fail(`asset ${url} -> ${res.status}, expected 200.`);
   }
   const body = await res.text();
   if (!body.trim()) {
-    console.error(`FAIL: asset ${url} -> 200 but is empty.`);
-    process.exit(1);
+    fail(`asset ${url} -> 200 but is empty.`);
   }
   if (res.headers.get('content-type')?.includes('text/html') || body.trimStart().startsWith('<')) {
-    console.error(`FAIL: asset ${url} -> 200 but returned HTML instead of the asset.`);
-    process.exit(1);
+    fail(`asset ${url} -> 200 but returned HTML instead of the asset.`);
   }
 }
 
@@ -152,30 +154,23 @@ async function checkClientLoads(): Promise<void> {
   const checked = new Set<string>();
   for (const { path, marker } of CLIENT_PAGES) {
     const url = `${stagingOrigin}${path}`;
-    // Redirects are not followed: a sign-in wall answering 200 is not the site.
-    const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(30_000) }).catch((err) => {
-      console.error(`FAIL: ${url} did not load: ${err instanceof Error ? err.message : err}`);
-      process.exit(1);
-    });
+    const res = await load(url);
     if (res.status !== 200) {
       const vercelError = res.headers.get('x-vercel-error');
-      console.error(`FAIL: ${url} -> ${res.status}${vercelError ? ` (${vercelError})` : ''}, expected 200.`);
-      process.exit(1);
+      fail(`${url} -> ${res.status}${vercelError ? ` (${vercelError})` : ''}, expected 200.`);
     }
     const html = await res.text();
     if (!html.includes(marker)) {
-      console.error(`FAIL: ${url} -> 200 but the page does not contain "${marker}".`);
-      process.exit(1);
+      fail(`${url} -> 200 but the page does not contain "${marker}".`);
     }
     console.log(`OK: ${url} -> 200, page contains "${marker}"`);
 
     const { scripts, stylesheets } = referencedAssets(html, url);
     if (scripts.length === 0 || stylesheets.length === 0) {
-      console.error(
-        `FAIL: ${url} references ${scripts.length} script(s) and ${stylesheets.length} stylesheet(s) ` +
+      fail(
+        `${url} references ${scripts.length} script(s) and ${stylesheets.length} stylesheet(s) ` +
         'on its own origin, expected at least one of each.'
       );
-      process.exit(1);
     }
     const unchecked = [...new Set([...scripts, ...stylesheets])].filter((asset) => !checked.has(asset));
     for (const asset of unchecked) {
@@ -186,67 +181,56 @@ async function checkClientLoads(): Promise<void> {
   }
 }
 
+function postDev(path: string, body: object, headers: Record<string, string> = {}): Promise<Response> {
+  return fetch(`${serverUrl}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...apiKeyHeaders, ...headers },
+    body: JSON.stringify(body),
+  });
+}
+
 async function run(): Promise<void> {
   await checkClientLoads();
   await waitForHealthy();
 
-  const seedRes = await fetch(`${serverUrl}/dev/seed`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Origin: stagingOrigin,
-      ...(apiAccessKey ? { 'x-api-key': apiAccessKey } : {}),
-    },
-    body: JSON.stringify({}),
-  });
+  const seedRes = await postDev('/dev/seed', {}, { Origin: stagingOrigin });
 
   if (seedRes.status === 401) {
-    console.error(
+    fail(
       apiAccessKey
-        ? `FAIL: POST ${serverUrl}/dev/seed returned 401 even with this check's API key.\n` +
+        ? `POST ${serverUrl}/dev/seed returned 401 even with this check's API key.\n` +
           `  Check that this check's apiAccessKey secret matches staging's configured API_ACCESS_KEY.`
-        : `FAIL: POST ${serverUrl}/dev/seed returned 401 (#252's access gate rejected the unauthenticated probe).\n` +
+        : `POST ${serverUrl}/dev/seed returned 401 (#252's access gate rejected the unauthenticated probe).\n` +
           `  This check has no apiAccessKey configured, so it cannot get past that gate to verify dev routes ` +
           `are registered and CORS is correct. This is NOT the same failure as "routes not registered" — see #262.`
     );
-    process.exit(1);
   }
 
   if (seedRes.status === 404) {
-    console.error(
-      `FAIL: POST ${serverUrl}/dev/seed returned 404 — dev routes are not registered.\n` +
+    fail(
+      `POST ${serverUrl}/dev/seed returned 404 — dev routes are not registered.\n` +
       `  Check ENABLE_DEV_SEED and NODE_ENV on this deployment (fail-closed gate: ` +
       `both ENABLE_DEV_SEED === 'true' and NODE_ENV !== 'production' are required).`
     );
-    process.exit(1);
   }
 
   const allowOrigin = seedRes.headers.get('access-control-allow-origin');
   if (allowOrigin !== stagingOrigin) {
-    console.error(
-      `FAIL: POST ${serverUrl}/dev/seed did not return a matching CORS header for Origin: ${stagingOrigin}.\n` +
+    fail(
+      `POST ${serverUrl}/dev/seed did not return a matching CORS header for Origin: ${stagingOrigin}.\n` +
       `  Observed access-control-allow-origin: ${allowOrigin ?? '(none)'}\n` +
       `  Check CORS_ORIGINS on this deployment allows the real staging client URL.`
     );
-    process.exit(1);
   }
 
   if (!seedRes.ok) {
-    console.error(`FAIL: POST ${serverUrl}/dev/seed returned ${seedRes.status} — dev routes registered and CORS ok, but seeding itself failed.`);
-    process.exit(1);
+    fail(`POST ${serverUrl}/dev/seed returned ${seedRes.status} — dev routes registered and CORS ok, but seeding itself failed.`);
   }
 
   const seeded = await seedRes.json() as { joinCode: string };
   console.log(`OK: POST ${serverUrl}/dev/seed -> ${seedRes.status}, access-control-allow-origin matches, seeded ${seeded.joinCode}`);
 
-  const cleanupRes = await fetch(`${serverUrl}/dev/cleanup`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(apiAccessKey ? { 'x-api-key': apiAccessKey } : {}),
-    },
-    body: JSON.stringify({ joinCode: seeded.joinCode }),
-  });
+  const cleanupRes = await postDev('/dev/cleanup', { joinCode: seeded.joinCode });
   if (!cleanupRes.ok) {
     console.warn(`WARN: cleanup of seeded game ${seeded.joinCode} failed (${cleanupRes.status}) — not a smoke-check failure, but staging may accumulate a stray game.`);
   } else {
@@ -264,29 +248,23 @@ async function run(): Promise<void> {
 // hit a missing column on a live session.
 async function checkMigrationsCurrent(): Promise<void> {
   const res = await fetch(`${serverUrl}/dev/migrations-status`, {
-    headers: {
-      Origin: stagingOrigin,
-      ...(apiAccessKey ? { 'x-api-key': apiAccessKey } : {}),
-    },
+    headers: { Origin: stagingOrigin, ...apiKeyHeaders },
   });
   if (res.status === 401) {
-    console.error(
-      `FAIL: GET ${serverUrl}/dev/migrations-status returned 401 — #252's access gate rejected this check.\n` +
+    fail(
+      `GET ${serverUrl}/dev/migrations-status returned 401 — #252's access gate rejected this check.\n` +
       `  ${apiAccessKey ? "Check that this check's apiAccessKey secret matches staging's configured API_ACCESS_KEY." : 'This check has no apiAccessKey configured.'}`
     );
-    process.exit(1);
   }
   if (!res.ok) {
-    console.error(`FAIL: GET ${serverUrl}/dev/migrations-status returned ${res.status} — could not verify schema currency.`);
-    process.exit(1);
+    fail(`GET ${serverUrl}/dev/migrations-status returned ${res.status} — could not verify schema currency.`);
   }
   const status = await res.json() as { missing: string[]; current: boolean };
   if (!status.current) {
-    console.error(
-      `FAIL: staging schema is stale — missing migration(s): ${status.missing.join(', ')}\n` +
+    fail(
+      `staging schema is stale — missing migration(s): ${status.missing.join(', ')}\n` +
       `  Run db/migrate.ts against this deployment's DATABASE_URL.`
     );
-    process.exit(1);
   }
   console.log('OK: schema is current, no missing migrations.');
 }
