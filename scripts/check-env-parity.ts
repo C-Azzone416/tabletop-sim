@@ -44,62 +44,38 @@ function findFiles(dir: string, extensions: string[]): string[] {
   return results;
 }
 
-function scanEnvReferences(dir: string): Set<string> {
-  const vars = new Set<string>();
-  for (const file of findFiles(dir, ['.ts', '.tsx'])) {
-    const content = readFileSync(file, 'utf-8');
-    for (const match of content.matchAll(/process\.env\.([A-Z_][A-Z0-9_]*)/g)) {
-      vars.add(match[1]);
-    }
-  }
-  return vars;
+/** The first capture group of every match of `pattern` in a file. */
+function capturedNames(file: string, pattern: RegExp): string[] {
+  return Array.from(readFileSync(file, 'utf-8').matchAll(pattern), (match) => match[1]);
 }
 
-function documentedVars(envExamplePath: string): Set<string> {
-  const content = readFileSync(envExamplePath, 'utf-8');
-  const vars = new Set<string>();
-  // Matches both `FOO=...` and commented-out `# FOO=...` (an optional var
-  // documented but left unset is exactly as reviewable as a required one).
-  for (const match of content.matchAll(/^#?\s*([A-Z_][A-Z0-9_]*)=/gm)) {
-    vars.add(match[1]);
-  }
-  return vars;
-}
-
-interface Surface {
-  label: string;
-  srcDir: string;
-  envExamplePath: string;
-}
-
-const surfaces: Surface[] = [
-  {
-    label: 'packages/server',
-    srcDir: join(repoRoot, 'packages/server/src'),
-    envExamplePath: join(repoRoot, 'packages/server/.env.example'),
-  },
-  {
-    label: 'packages/client',
-    srcDir: join(repoRoot, 'packages/client/app'),
-    envExamplePath: join(repoRoot, 'packages/client/.env.example'),
-  },
+const surfaces = [
+  { label: 'packages/server', srcDir: 'packages/server/src' },
+  { label: 'packages/client', srcDir: 'packages/client/app' },
 ];
 
 let failed = false;
 
-for (const surface of surfaces) {
-  const referenced = scanEnvReferences(surface.srcDir);
-  const documented = documentedVars(surface.envExamplePath);
+for (const { label, srcDir } of surfaces) {
+  const envExamplePath = join(repoRoot, label, '.env.example');
+  const referenced = new Set(
+    findFiles(join(repoRoot, srcDir), ['.ts', '.tsx']).flatMap((file) =>
+      capturedNames(file, /process\.env\.([A-Z_][A-Z0-9_]*)/g)
+    )
+  );
+  // Matches both `FOO=...` and commented-out `# FOO=...` (an optional var
+  // documented but left unset is exactly as reviewable as a required one).
+  const documented = new Set(capturedNames(envExamplePath, /^#?\s*([A-Z_][A-Z0-9_]*)=/gm));
   const missing = [...referenced].filter((v) => !documented.has(v) && !AMBIENT_VARS.has(v)).sort();
 
   if (missing.length > 0) {
     failed = true;
-    console.error(`ERROR: ${surface.label} reads env vars not documented in ${surface.envExamplePath}:`);
+    console.error(`ERROR: ${label} reads env vars not documented in ${envExamplePath}:`);
     for (const v of missing) {
       console.error(`  - ${v}`);
     }
     console.error(
-      `\nAdd a line for each to ${surface.envExamplePath} (commented-out is fine for an optional var) ` +
+      `\nAdd a line for each to ${envExamplePath} (commented-out is fine for an optional var) ` +
         `so its requirement is visible and reviewable.\n`
     );
   }
