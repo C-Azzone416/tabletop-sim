@@ -57,8 +57,16 @@ async function broadcastFlipGameState(
     flipGamesDb.getFlipGameState(gameId),
   ]);
   const state = stored as FlipGameState | null;
+  // A turn/pending-action is "live" only during round-in-progress with a
+  // turn player set; awaiting-round-start, round-over and game-over all
+  // correctly compute `null` (nothing to time out) and clear both the
+  // timer and the tracked deadline from the round that just ended.
+  const isLiveTurn = state !== null && state.phase === 'round-in-progress' && state.turnPlayerId !== null;
   // Complete the reads before replacing the current deadline or timer.
-  const scores = state ? await flipGamesDb.getFlipRoundScores(gameId) : [];
+  const [scores, createdVia] = await Promise.all([
+    state ? flipGamesDb.getFlipRoundScores(gameId) : [],
+    isLiveTurn ? gamesDb.getGameCreatedVia(gameId) : null,
+  ]);
 
   // #394 (Contract C4) recomputed on every broadcast — but #394 REVIEW
   // (weasel/QA) is the reason for the shape below. Re-arming the setTimeout
@@ -81,19 +89,12 @@ async function broadcastFlipGameState(
   // THE TURN PLAYER THEMSELVES correctly still running toward the original
   // ceiling (#448's C4 argument), rather than accidentally cancelling or
   // resetting their own clock.
-  //
-  // A turn/pending-action is "live" only during round-in-progress with a
-  // turn player set; awaiting-round-start, round-over and game-over all
-  // correctly compute `null` (nothing to time out) and clear both the
-  // timer and the tracked deadline from the round that just ended.
-  const isLiveTurn = state !== null && state.phase === 'round-in-progress' && state.turnPlayerId !== null;
   let turnDeadline: number | null = null;
   if (isLiveTurn) {
     // #394 — dev tooling gets a much longer duration, never an exemption
     // (Caroline's ruling): the DevPanel seat-switcher workflow depends on
     // this read, not on the timeout being a no-op. One extra read per
     // broadcast, same tradeoff #396 already made for round history.
-    const createdVia = await gamesDb.getGameCreatedVia(gameId);
     const durationMs = createdVia === 'dev_seed' ? FLIP_DEV_TURN_TIMEOUT_MS : FLIP_TURN_TIMEOUT_MS;
     turnDeadline = turnDeadlineFor(gameId, flipDecisionId(state), durationMs);
     armFlipTimeout(gameId, state, Math.max(0, turnDeadline - Date.now()));
