@@ -12,6 +12,7 @@
  * separate private rack to pin.
  */
 
+import type { ReactNode } from "react";
 import type { FlipSeat } from "./types";
 import { ReconnectingBadge } from "../ReconnectingBadge";
 
@@ -30,6 +31,14 @@ export interface SeatRailProps {
   reconnectingIds?: readonly string[];
 }
 
+function StatusBadge({ title, tone, children }: { title: string; tone: string; children: ReactNode }) {
+  return (
+    <span title={title} className={`shrink-0 rounded-cab px-1.5 py-0.5 text-xs font-medium ${tone}`}>
+      {children}
+    </span>
+  );
+}
+
 export function SeatRail({ seats, reconnectingIds = [] }: SeatRailProps) {
   const ordered = [...seats].sort((a, b) => a.order - b.order);
 
@@ -40,10 +49,8 @@ export function SeatRail({ seats, reconnectingIds = [] }: SeatRailProps) {
           key={seat.id}
           data-testid={`seat-${seat.id}`}
           data-active={seat.isActive}
-          className={`flex items-center gap-2 rounded-cab border-2 bg-surface-raised px-3 py-2 shadow-print-sm transition-[flex-basis] ${
-            seat.isActive
-              ? "border-outline ring-[3px] ring-warning"
-              : "border-outline"
+          className={`flex items-center gap-2 rounded-cab border-2 border-outline bg-surface-raised px-3 py-2 shadow-print-sm transition-[flex-basis] ${
+            seat.isActive ? "ring-[3px] ring-warning" : ""
           } ${seat.isBusted || seat.isLeft ? "opacity-60" : ""}`}
         >
           {/* Pawn — always survives truncation per seat chip rules. */}
@@ -63,21 +70,15 @@ export function SeatRail({ seats, reconnectingIds = [] }: SeatRailProps) {
           </span>
 
           {seat.isFrozen && (
-            <span
-              title="Frozen — skipped this round"
-              className="shrink-0 rounded-cab bg-info/15 px-1.5 py-0.5 text-xs font-medium text-info"
-            >
+            <StatusBadge title="Frozen — skipped this round" tone="bg-info/15 text-info">
               ❄ Frozen
-            </span>
+            </StatusBadge>
           )}
 
           {seat.isBusted && (
-            <span
-              title="Busted — 0 for this round"
-              className="shrink-0 rounded-cab bg-danger/15 px-1.5 py-0.5 text-xs font-medium text-danger"
-            >
+            <StatusBadge title="Busted — 0 for this round" tone="bg-danger/15 text-danger">
               Busted
-            </span>
+            </StatusBadge>
           )}
 
           {/*
@@ -88,12 +89,9 @@ export function SeatRail({ seats, reconnectingIds = [] }: SeatRailProps) {
             permanent fact about the seat.
           */}
           {seat.isLeft && (
-            <span
-              title="Left the game — no longer playing"
-              className="shrink-0 rounded-cab bg-ink/10 px-1.5 py-0.5 text-xs font-medium text-ink-muted"
-            >
+            <StatusBadge title="Left the game — no longer playing" tone="bg-ink/10 text-ink-muted">
               Left
-            </span>
+            </StatusBadge>
           )}
 
           {/*

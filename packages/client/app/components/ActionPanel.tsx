@@ -1,13 +1,12 @@
 "use client";
 
 import { useState } from "react";
-import type { Wire, Player } from "@tabletop/shared";
+import type { Wire } from "@tabletop/shared";
 
 export type ActionMode = "idle" | "dual_cut" | "solo_cut" | "double_detector" | "reveal_reds";
 
 interface ActionPanelProps {
   isMyTurn: boolean;
-  players: Player[];
   wires: Wire[];
   localPlayerId: string;
   doubleDetectorUsed: boolean;
@@ -58,9 +57,7 @@ export function ActionPanel({
   const handleSubmitDoubleDetector = () => {
     if (ddWire1 && ddWire2) {
       onDoubleDetector(ddWire1, ddWire2);
-      setDdWire1(null);
-      setDdWire2(null);
-      onCancel();
+      handleCancelAll();
     }
   };
 

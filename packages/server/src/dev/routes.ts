@@ -11,39 +11,77 @@ import * as wiresDb from '../db/wires.js';
 import { getMigrationsStatus } from '../db/migrations.js';
 import * as engine from '../engine/game-engine.js';
 import { broadcastGameState } from '../ws/state-broadcaster.js';
-import type { FastifyInstance } from 'fastify';
+import type { Game, GameStatus, Wire } from '@tabletop/shared';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+
+// A refusal the caller can act on, answered with its own status and message
+// instead of the route's generic 500.
+class DevRequestError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+async function findRequestedGame(request: FastifyRequest): Promise<Game> {
+  const { joinCode } = request.body as { joinCode?: string };
+  if (!joinCode) throw new DevRequestError(400, 'joinCode is required');
+
+  const game = await gamesDb.getGameByJoinCode(joinCode);
+  if (!game) throw new DevRequestError(404, 'Game not found');
+  return game;
+}
+
+const hasTokens = (status: GameStatus): boolean => status === 'setup' || status === 'active';
 
 // Seeding and inspection tooling. Registers unconditionally: buildApp() is
 // responsible for only calling this when ENABLE_DEV_SEED is on outside production.
 export function registerDevRoutes(app: FastifyInstance) {
-  app.post('/dev/advance-turn', async (request, reply) => {
-    try {
-      const { joinCode } = request.body as { joinCode?: string };
-      if (!joinCode) return reply.status(400).send({ error: 'joinCode is required' });
+  const devRoute = (
+    method: 'GET' | 'POST',
+    url: string,
+    failure: string,
+    handler: (request: FastifyRequest) => Promise<unknown>,
+  ) => {
+    app.route({
+      method,
+      url,
+      handler: async (request, reply) => {
+        try {
+          return await handler(request);
+        } catch (err) {
+          if (err instanceof DevRequestError) return reply.status(err.status).send({ error: err.message });
+          app.log.error({ err }, `[${method} ${url}] error`);
+          return reply.status(500).send({ error: failure });
+        }
+      },
+    });
+  };
 
-      const game = await gamesDb.getGameByJoinCode(joinCode);
-      if (!game) return reply.status(404).send({ error: 'Game not found' });
-      if (game.status !== 'active') return reply.status(400).send({ error: 'Game is not active' });
+  devRoute('POST', '/dev/advance-turn', 'Failed to advance turn', async (request) => {
+    const game = await findRequestedGame(request);
+    if (game.status !== 'active') throw new DevRequestError(400, 'Game is not active');
 
-      const updatedGame = await engine.advanceTurn(game.id);
-      const players = await playersDb.getPlayersByGameId(game.id);
-      await broadcastGameState(game.id, updatedGame);
+    const updatedGame = await engine.advanceTurn(game.id);
+    const players = await playersDb.getPlayersByGameId(game.id);
+    await broadcastGameState(game.id, updatedGame);
 
-      const currentPlayer = players.find(p => p.id === updatedGame.currentTurnPlayerId);
-      return { currentTurnPlayerId: updatedGame.currentTurnPlayerId, playerName: currentPlayer?.name ?? '' };
-    } catch (err) {
-      app.log.error({ err }, '[POST /dev/advance-turn] error');
-      return reply.status(500).send({ error: 'Failed to advance turn' });
-    }
+    const currentPlayer = players.find(p => p.id === updatedGame.currentTurnPlayerId);
+    return { currentTurnPlayerId: updatedGame.currentTurnPlayerId, playerName: currentPlayer?.name ?? '' };
   });
 
-  const parseMissionParam = (body: unknown, defaultMission = 1): number | { error: string } => {
-    const rawMission = (body as Record<string, unknown> | null ?? {}).mission;
-    if (rawMission === undefined) return defaultMission;
-    if (typeof rawMission !== 'number' || !Number.isInteger(rawMission) || rawMission < 1 || rawMission > 8) {
-      return { error: 'mission must be an integer between 1 and 8' };
+  const bodyFields = (request: FastifyRequest) => (request.body ?? {}) as Record<string, unknown>;
+
+  const parseIntegerField = (raw: unknown, min: number, max: number, message: string): number => {
+    if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < min || raw > max) {
+      throw new DevRequestError(400, message);
     }
-    return rawMission;
+    return raw;
+  };
+
+  const parseMissionParam = (request: FastifyRequest, defaultMission = 1): number => {
+    const { mission } = bodyFields(request);
+    if (mission === undefined) return defaultMission;
+    return parseIntegerField(mission, 1, 8, 'mission must be an integer between 1 and 8');
   };
 
   // #256 — explicit colour targeting for the near-win / solo-cut-legal dev
@@ -52,13 +90,30 @@ export function registerDevRoutes(app: FastifyInstance) {
   // wires, so a caller asking for yellow without naming a mission gets
   // mission 3 (the first one that has any) rather than a confusing error.
   type DevSoloCutColor = 'blue' | 'yellow';
-  const parseColorParam = (body: unknown): DevSoloCutColor | undefined | { error: string } => {
-    const raw = (body as Record<string, unknown> | null ?? {}).color;
-    if (raw === undefined) return undefined;
-    if (raw !== 'blue' && raw !== 'yellow') {
-      return { error: "color must be 'blue' or 'yellow'" };
+  const parseColorParam = (request: FastifyRequest): DevSoloCutColor | undefined => {
+    const { color } = bodyFields(request);
+    if (color !== undefined && color !== 'blue' && color !== 'yellow') {
+      throw new DevRequestError(400, "color must be 'blue' or 'yellow'");
     }
-    return raw;
+    return color;
+  };
+
+  // Backfills a dev info token for every wire that doesn't already have one,
+  // and returns how many were created.
+  const createMissingTokens = async (gameId: string): Promise<number> => {
+    const [wires, existingTokens] = await Promise.all([
+      wiresDb.getWiresByGameId(gameId),
+      tokensDb.getInfoTokensByGameId(gameId),
+    ]);
+    const wiresWithTokens = new Set(existingTokens.map(t => t.wireId));
+
+    let created = 0;
+    for (const wire of wires) {
+      if (wire.value === null || wiresWithTokens.has(wire.id)) continue;
+      await tokensDb.createInfoToken(gameId, wire.id, wire.value, true);
+      created += 1;
+    }
+    return created;
   };
 
   const getOrCreateProfile = async (name: string) => {
@@ -87,13 +142,12 @@ export function registerDevRoutes(app: FastifyInstance) {
   // is the whole point of a dev door. Unknown ids are still refused, so a
   // client-supplied value never reaches the game_type column unchecked.
   // This route is already behind the ENABLE_DEV_SEED + non-production gate.
-  const parseGameTypeParam = (body: unknown): GameId | { error: string } => {
-    const raw = (body as Record<string, unknown> | null ?? {}).gameType;
-    if (raw === undefined) return 'wire-game';
-    if (typeof raw !== 'string' || getGameById(raw) === undefined) {
-      return { error: `gameType must be one of: ${GAME_REGISTRY.map(g => g.id).join(', ')}` };
+  const parseGameTypeParam = (request: FastifyRequest): GameId => {
+    const { gameType = 'wire-game' } = bodyFields(request);
+    if (typeof gameType !== 'string' || getGameById(gameType) === undefined) {
+      throw new DevRequestError(400, `gameType must be one of: ${GAME_REGISTRY.map(g => g.id).join(', ')}`);
     }
-    return raw as GameId;
+    return gameType as GameId;
   };
 
   // Bounds come from the registry entry for the game being seeded, not from
@@ -101,68 +155,68 @@ export function registerDevRoutes(app: FastifyInstance) {
   // constant would be wrong for one of them. `players` is accepted as an
   // alias because #370 names the field that way; `playerCount` stays the
   // canonical name since the existing /dev client already sends it.
-  const parsePlayerCountParam = (body: unknown, gameType: GameId): number | { error: string } => {
-    const fields = (body as Record<string, unknown> | null ?? {});
-    const raw = fields.playerCount ?? fields.players;
+  const parsePlayerCountParam = (request: FastifyRequest, gameType: GameId): number => {
+    const { playerCount, players } = bodyFields(request);
+    const raw = playerCount ?? players;
     const entry = getGameById(gameType)!;
     const max = Math.min(entry.maxPlayers, DEV_SEED_NAMES.length);
-    if (raw === undefined) return Math.min(entry.maxPlayers, 4, DEV_SEED_NAMES.length);
-    if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < entry.minPlayers || raw > max) {
-      return { error: `playerCount must be an integer between ${entry.minPlayers} and ${max} for ${gameType}` };
-    }
-    return raw;
+    if (raw === undefined) return Math.min(max, 4);
+    return parseIntegerField(
+      raw, entry.minPlayers, max,
+      `playerCount must be an integer between ${entry.minPlayers} and ${max} for ${gameType}`,
+    );
   };
 
-  const seedDevGame = async (mission: number, options: { completeSetup: boolean; playerCount?: number }) => {
-    const names = DEV_SEED_NAMES.slice(0, options.playerCount ?? DEV_SEED_NAMES.length);
+  // Creates a dev room and fills its seats, Dev first.
+  const seatDevPlayers = async (gameType: GameId, playerCount: number) => {
+    const [captainName, ...joiningNames] = DEV_SEED_NAMES.slice(0, playerCount);
 
-    const devProfile = await getOrCreateProfile(names[0]);
+    const devProfile = await getOrCreateProfile(captainName);
     // #437 — a dev-seeded room keeps its historical capacity (the
     // registry's own ceiling): dev seeding isn't simulating a host's
-    // choice, and options.playerCount already bounds how many are seated.
+    // choice, and playerCount already bounds how many are seated.
     const { game, player } = await engine.createGame(
-      names[0], 'wire-game', getGameById('wire-game')!.maxPlayers, devProfile.id, 'dev_seed',
+      captainName, gameType, getGameById(gameType)!.maxPlayers, devProfile.id, 'dev_seed',
     );
 
-    const seatedPlayers = [player];
-    const profilesByName = new Map([[names[0], devProfile]]);
-    for (const name of names.slice(1)) {
+    const seats = [{ id: player.id, name: captainName as string }];
+    const logins = [{ name: captainName as string, profileId: devProfile.id }];
+    for (const name of joiningNames) {
       const profile = await getOrCreateProfile(name);
-      profilesByName.set(name, profile);
       const { player: joined } = await engine.joinGame(game.joinCode, name, profile.id);
-      seatedPlayers.push(joined);
+      seats.push({ id: joined.id, name });
+      logins.push({ name, profileId: profile.id });
     }
+
+    return {
+      gameId: game.id,
+      // Ids and names only. Seats can end up in saved game state, which must
+      // never hold a profileId.
+      seats,
+      session: {
+        joinCode: game.joinCode,
+        profileId: devProfile.id,
+        playerName: captainName,
+        // Real profileIds for every dev-seeded player, so a dev-mode client can connect via
+        // the standard WS auth (profileId + name) as any seat, not just the creator — the
+        // seat switcher depends on this shape. Bounded strictly to the names this seed call
+        // itself creates/reuses/joins.
+        players: logins,
+      },
+    };
+  };
+
+  const seedDevGame = async (mission: number, playerCount: number) => {
+    const { gameId, seats, session } = await seatDevPlayers('wire-game', playerCount);
 
     // startGame now requires every player to have readied up in the lobby;
     // dev seeding skips the real ready flow, so ready everyone up here.
-    for (const p of seatedPlayers) {
-      await engine.executePlayerReady(game.id, p.id);
+    for (const seat of seats) {
+      await engine.executePlayerReady(gameId, seat.id);
     }
 
-    await engine.startGame(game.id, player.id, mission);
-    if (options.completeSetup) {
-      await engine.completeSetup(game.id);
-      // Auto-generate info tokens for each player's wires so dev games start with full knowledge
-      const gamePlayers = await playersDb.getPlayersByGameId(game.id);
-      for (const p of gamePlayers) {
-        const wires = await wiresDb.getWiresByPlayerId(p.id);
-        for (const wire of wires) {
-          if (wire.value !== null) {
-            await tokensDb.createInfoToken(game.id, wire.id, wire.value, true);
-          }
-        }
-      }
-    }
-    return {
-      joinCode: game.joinCode,
-      profileId: devProfile.id,
-      playerName: names[0],
-      mission,
-      // Real profileIds for every dev-seeded player, so a dev-mode client can connect via
-      // the standard WS auth (profileId + name) as any seat, not just the creator. Bounded
-      // strictly to the names this seed call itself creates/reuses/joins.
-      players: names.map(name => ({ name, profileId: profilesByName.get(name)!.id })),
-    };
+    await engine.startGame(gameId, seats[0].id, mission);
+    return { gameId, devPlayerId: seats[0].id, response: { ...session, mission } };
   };
 
   /**
@@ -214,23 +268,7 @@ export function registerDevRoutes(app: FastifyInstance) {
   // that knowledge in the engine is what stops the server layer growing
   // rules of its own.
   const seedDevFlipGame = async (playerCount: number, scenario: unknown) => {
-    const names = DEV_SEED_NAMES.slice(0, playerCount);
-
-    const devProfile = await getOrCreateProfile(names[0]);
-    // #437 — same as the wire-game seed above: the registry's own ceiling,
-    // not a host's choice this path doesn't simulate.
-    const { game, player } = await engine.createGame(
-      names[0], 'flip', getGameById('flip')!.maxPlayers, devProfile.id, 'dev_seed',
-    );
-
-    const seats = [{ id: player.id, name: names[0] }];
-    const profilesByName = new Map([[names[0], devProfile]]);
-    for (const name of names.slice(1)) {
-      const profile = await getOrCreateProfile(name);
-      profilesByName.set(name, profile);
-      const { player: joined } = await engine.joinGame(game.joinCode, name, profile.id);
-      seats.push({ id: joined.id, name });
-    }
+    const { gameId, seats, session } = await seatDevPlayers('flip', playerCount);
 
     // #400 — a plain seed goes through the REAL opening path: startFlipGame
     // then startRound, so every player is dealt their face-up card and play
@@ -249,15 +287,14 @@ export function registerDevRoutes(app: FastifyInstance) {
       ? buildFlipScenarioState(scenario, seats)
       : dealOpeningRound(seats);
 
-    await flipGamesDb.saveFlipGameState(game.id, state);
+    await flipGamesDb.saveFlipGameState(gameId, state);
     // The room is 'active' rather than 'setup': Flip's seed lands mid-round
     // with the deal already done, so there is something to drive at once.
-    await gamesDb.updateGameStatus(game.id, 'active');
+    await gamesDb.updateGameStatus(gameId, 'active');
 
+    const dealer = state.players[state.dealerIndex];
     return {
-      joinCode: game.joinCode,
-      profileId: devProfile.id,
-      playerName: names[0],
+      ...session,
       gameType: 'flip' as const,
       scenario: isFlipScenarioName(scenario) ? scenario : null,
       turnPlayerId: state.turnPlayerId,
@@ -273,12 +310,8 @@ export function registerDevRoutes(app: FastifyInstance) {
       // Reporting the dealer is the right fix: the seed should not fake
       // determinism the real game doesn't have, and a caller that needs to
       // know who deals should be told rather than guess.
-      dealerId: state.players[state.dealerIndex]?.id ?? null,
-      dealerName: state.players[state.dealerIndex]?.name ?? null,
-      // Real profileIds for every seat, so a dev client can connect as any
-      // player through the standard WS auth — the seat switcher depends on
-      // this shape (#370 reuses it rather than rebuilding it).
-      players: names.map(name => ({ name, profileId: profilesByName.get(name)!.id })),
+      dealerId: dealer?.id ?? null,
+      dealerName: dealer?.name ?? null,
     };
   };
 
@@ -287,41 +320,30 @@ export function registerDevRoutes(app: FastifyInstance) {
   // seat-by-seat through the seat switcher, same as a real game would be.
   // Use POST /dev/reveal-all-tokens to fast-forward an existing seeded
   // game to the old all-tokens/active state on demand.
-  app.post('/dev/seed', async (request, reply) => {
-    try {
-      // #370 — the endpoint generalises rather than forks: gameType is
-      // parsed first because it sets the valid player-count range, and an
-      // absent gameType still means wire-game, so every existing caller
-      // sending only { mission } is unaffected.
-      const gameType = parseGameTypeParam(request.body);
-      if (typeof gameType === 'object') return reply.status(400).send(gameType);
-      const playerCount = parsePlayerCountParam(request.body, gameType);
-      if (typeof playerCount === 'object') return reply.status(400).send(playerCount);
+  devRoute('POST', '/dev/seed', 'Seed failed', async (request) => {
+    // #370 — the endpoint generalises rather than forks: gameType is
+    // parsed first because it sets the valid player-count range, and an
+    // absent gameType still means wire-game, so every existing caller
+    // sending only { mission } is unaffected.
+    const gameType = parseGameTypeParam(request);
+    const playerCount = parsePlayerCountParam(request, gameType);
 
-      if (gameType === 'flip') {
-        const scenario = (request.body as Record<string, unknown> | null ?? {}).scenario;
-        if (scenario !== undefined && !isFlipScenarioName(scenario)) {
-          return reply.status(400).send({
-            error: `scenario must be one of: ${FLIP_SCENARIOS.map(s => s.name).join(', ')}`,
-          });
-        }
-        return await seedDevFlipGame(playerCount, scenario);
+    if (gameType === 'flip') {
+      const { scenario } = bodyFields(request);
+      if (scenario !== undefined && !isFlipScenarioName(scenario)) {
+        throw new DevRequestError(400, `scenario must be one of: ${FLIP_SCENARIOS.map(s => s.name).join(', ')}`);
       }
-
-      const mission = parseMissionParam(request.body);
-      if (typeof mission === 'object') return reply.status(400).send(mission);
-
-      const result = await seedDevGame(mission, { completeSetup: false, playerCount });
-      return result;
-    } catch (err) {
-      app.log.error({ err }, '[POST /dev/seed] error');
-      return reply.status(500).send({ error: 'Seed failed' });
+      return seedDevFlipGame(playerCount, scenario);
     }
+
+    return (await seedDevGame(parseMissionParam(request), playerCount)).response;
   });
 
   // #370 — lets the /dev UI render and validate the stacked-deck buttons
   // before the engine constructor exists. Catalogue only; no game state.
   app.get('/dev/flip-scenarios', async () => ({ scenarios: FLIP_SCENARIOS }));
+
+  type SoloCutScope = { color: string; value: string; wires: Wire[] };
 
   // #256 — colour-scoped (yellow, #190 Phase B) vs value-scoped (every
   // other non-red colour) hidden-wire selection, shared by positionNearWin
@@ -331,16 +353,14 @@ export function registerDevRoutes(app: FastifyInstance) {
   // could ever reach the yellow path this way. Selection is explicit now:
   // pass 'yellow' to target it; leave targetColor unset for the
   // longstanding blue-preferred default every existing caller relies on.
-  const selectHiddenScope = (
-    wires: Awaited<ReturnType<typeof wiresDb.getWiresByGameId>>,
-    targetColor?: DevSoloCutColor,
-  ): { color: string; value: string; wires: typeof wires } | null => {
+  const selectHiddenScope = (wires: Wire[], targetColor?: DevSoloCutColor): SoloCutScope | null => {
+    const hidden = wires.filter(w => w.status === 'hidden');
     if (targetColor === 'yellow') {
       // Colour-scoped: any hidden yellow wires, any values — solo-cut
       // legality for yellow is "holds every remaining hidden yellow wire
       // in the game," not a per-value match. Works whether yellow's count
       // is today's placeholder of 1 or #216's eventual higher count.
-      const yellowWires = wires.filter(w => w.status === 'hidden' && w.color === 'yellow');
+      const yellowWires = hidden.filter(w => w.color === 'yellow');
       return yellowWires.length > 0 ? { color: 'yellow', value: 'YELLOW', wires: yellowWires } : null;
     }
 
@@ -348,21 +368,24 @@ export function registerDevRoutes(app: FastifyInstance) {
     // and 'red' is never a solo-cut/near-win path, and those are the only
     // three wire colours (WireColor in packages/shared/src/types.ts), so
     // there's no other colour left to prefer between.
-    const hiddenByValue = new Map<string, typeof wires>();
-    for (const w of wires) {
-      if (w.status !== 'hidden' || w.color !== 'blue') continue;
-      const group = hiddenByValue.get(w.value!) ?? [];
-      group.push(w);
-      hiddenByValue.set(w.value!, group);
-    }
-    if (hiddenByValue.size === 0) return null;
-
+    //
     // Explicit, not an artifact of key ordering: numeric value ascending,
     // never a string/alphabetical sort (which is what let a decimal like
     // "4.1" jump ahead of "5" under the old code).
-    const [pickedValue, group] = [...hiddenByValue.entries()]
-      .sort(([a], [b]) => Number(a) - Number(b))[0];
-    return { color: 'blue', value: pickedValue, wires: group };
+    const blueWires = hidden.filter(w => w.color === 'blue');
+    const [lowest] = [...blueWires].sort((a, b) => Number(a.value) - Number(b.value));
+    if (!lowest) return null;
+    return { color: 'blue', value: lowest.value!, wires: blueWires.filter(w => w.value === lowest.value) };
+  };
+
+  // Hands wires to the Dev player, after the ones already on their rack.
+  const moveToDevRack = async (wires: Wire[], devPlayerId: string) => {
+    const devWires = await wiresDb.getWiresByPlayerId(devPlayerId);
+    let nextRackPosition = Math.max(0, ...devWires.map(w => w.rackPosition)) + 1;
+    for (const wire of wires) {
+      await wiresDb.updateWirePlayer(wire.id, devPlayerId, nextRackPosition);
+      nextRackPosition += 1;
+    }
   };
 
   // Positions a freshly-seeded active game one correct solo cut from
@@ -372,7 +395,7 @@ export function registerDevRoutes(app: FastifyInstance) {
   // cuts every other hidden wire, and hands Dev the turn. Lets E2E/manual
   // testing exercise the win flow (checklist item 7) via a single real
   // solo_cut instead of an unverified multi-identity turn-ordered solver.
-  const positionNearWin = async (gameId: string, devPlayerId: string, targetColor?: DevSoloCutColor): Promise<{ value: string; color: string }> => {
+  const positionNearWin = async (gameId: string, devPlayerId: string, targetColor?: DevSoloCutColor): Promise<SoloCutScope> => {
     const wires = await wiresDb.getWiresByGameId(gameId);
     const scope = selectHiddenScope(wires, targetColor);
     if (!scope || (targetColor !== 'yellow' && scope.wires.length < 2)) {
@@ -389,12 +412,7 @@ export function registerDevRoutes(app: FastifyInstance) {
     const pair = scope.wires.slice(0, 2);
     const pairIds = new Set(pair.map(w => w.id));
 
-    const devWires = await wiresDb.getWiresByPlayerId(devPlayerId);
-    let nextRackPosition = Math.max(0, ...devWires.map(w => w.rackPosition)) + 1;
-    for (const w of pair) {
-      await wiresDb.updateWirePlayer(w.id, devPlayerId, nextRackPosition);
-      nextRackPosition += 1;
-    }
+    await moveToDevRack(pair, devPlayerId);
 
     for (const w of wires) {
       if (pairIds.has(w.id)) continue;
@@ -405,33 +423,24 @@ export function registerDevRoutes(app: FastifyInstance) {
 
     await gamesDb.updateCurrentTurn(gameId, devPlayerId);
 
-    return targetColor === 'yellow' ? { value: 'YELLOW', color: 'yellow' } : { value: pair[0].value!, color: pair[0].color! };
+    return scope;
   };
 
-  app.post('/dev/seed-near-win', async (request, reply) => {
-    try {
-      const colorResult = parseColorParam(request.body);
-      if (typeof colorResult === 'object') return reply.status(400).send(colorResult);
-      const color = colorResult;
-      const mission = parseMissionParam(request.body, color === 'yellow' ? 3 : 1);
-      if (typeof mission === 'object') return reply.status(400).send(mission);
-      const playerCount = parsePlayerCountParam(request.body, 'wire-game');
-      if (typeof playerCount === 'object') return reply.status(400).send(playerCount);
+  const seedForSoloCut = async (request: FastifyRequest, position: typeof positionNearWin) => {
+    const color = parseColorParam(request);
+    const mission = parseMissionParam(request, color === 'yellow' ? 3 : 1);
+    const playerCount = parsePlayerCountParam(request, 'wire-game');
 
-      const result = await seedDevGame(mission, { completeSetup: true, playerCount });
-      const game = await gamesDb.getGameByJoinCode(result.joinCode);
-      if (!game) throw new Error('Seeded game not found');
-      const players = await playersDb.getPlayersByGameId(game.id);
-      const devPlayer = players.find(p => p.name === 'Dev');
-      if (!devPlayer) throw new Error('Dev player not found in seeded game');
+    const { gameId, devPlayerId, response } = await seedDevGame(mission, playerCount);
+    await engine.completeSetup(gameId);
+    // Auto-generate info tokens for each player's wires so dev games start with full knowledge
+    await createMissingTokens(gameId);
+    return { response, scope: await position(gameId, devPlayerId, color) };
+  };
 
-      const nearWin = await positionNearWin(game.id, devPlayer.id, color);
-
-      return { ...result, nearWinValue: nearWin.value, nearWinColor: nearWin.color };
-    } catch (err) {
-      app.log.error({ err }, '[POST /dev/seed-near-win] error');
-      return reply.status(500).send({ error: 'Seed failed' });
-    }
+  devRoute('POST', '/dev/seed-near-win', 'Seed failed', async (request) => {
+    const { response, scope } = await seedForSoloCut(request, positionNearWin);
+    return { ...response, nearWinValue: scope.value, nearWinColor: scope.color };
   });
 
   // #165 — mission 1 splits each value's 4 copies across 4 players, so a
@@ -442,7 +451,7 @@ export function registerDevRoutes(app: FastifyInstance) {
   // #190 Phase B path) and reassigns every wire in it to Dev, mirroring
   // positionNearWin's wire-reassignment trick but for solo-cut legality
   // rather than an immediate win.
-  const positionSoloCutLegal = async (gameId: string, devPlayerId: string, targetColor?: DevSoloCutColor): Promise<{ value: string; color: string }> => {
+  const positionSoloCutLegal = async (gameId: string, devPlayerId: string, targetColor?: DevSoloCutColor): Promise<SoloCutScope> => {
     const wires = await wiresDb.getWiresByGameId(gameId);
     const scope = selectHiddenScope(wires, targetColor);
     if (!scope) {
@@ -453,57 +462,19 @@ export function registerDevRoutes(app: FastifyInstance) {
       );
     }
 
-    const devWires = await wiresDb.getWiresByPlayerId(devPlayerId);
-    let nextRackPosition = Math.max(0, ...devWires.map(w => w.rackPosition)) + 1;
-    for (const wire of scope.wires) {
-      if (wire.playerId === devPlayerId) continue;
-      await wiresDb.updateWirePlayer(wire.id, devPlayerId, nextRackPosition);
-      nextRackPosition += 1;
-    }
-
-    return { value: scope.value, color: scope.color };
+    await moveToDevRack(scope.wires.filter(w => w.playerId !== devPlayerId), devPlayerId);
+    return scope;
   };
 
-  app.post('/dev/seed-solo-cut-legal', async (request, reply) => {
-    try {
-      const colorResult = parseColorParam(request.body);
-      if (typeof colorResult === 'object') return reply.status(400).send(colorResult);
-      const color = colorResult;
-      const mission = parseMissionParam(request.body, color === 'yellow' ? 3 : 1);
-      if (typeof mission === 'object') return reply.status(400).send(mission);
-      const playerCount = parsePlayerCountParam(request.body, 'wire-game');
-      if (typeof playerCount === 'object') return reply.status(400).send(playerCount);
-
-      const result = await seedDevGame(mission, { completeSetup: true, playerCount });
-      const game = await gamesDb.getGameByJoinCode(result.joinCode);
-      if (!game) throw new Error('Seeded game not found');
-      const players = await playersDb.getPlayersByGameId(game.id);
-      const devPlayer = players.find(p => p.name === 'Dev');
-      if (!devPlayer) throw new Error('Dev player not found in seeded game');
-
-      const legal = await positionSoloCutLegal(game.id, devPlayer.id, color);
-
-      return { ...result, soloCutValue: legal.value, soloCutColor: legal.color };
-    } catch (err) {
-      app.log.error({ err }, '[POST /dev/seed-solo-cut-legal] error');
-      return reply.status(500).send({ error: 'Seed failed' });
-    }
+  devRoute('POST', '/dev/seed-solo-cut-legal', 'Seed failed', async (request) => {
+    const { response, scope } = await seedForSoloCut(request, positionSoloCutLegal);
+    return { ...response, soloCutValue: scope.value, soloCutColor: scope.color };
   });
 
-  app.post('/dev/cleanup', async (request, reply) => {
-    try {
-      const { joinCode } = request.body as { joinCode?: string };
-      if (!joinCode) return reply.status(400).send({ error: 'joinCode is required' });
-
-      const game = await gamesDb.getGameByJoinCode(joinCode);
-      if (!game) return reply.status(404).send({ error: 'Game not found' });
-
-      await gamesDb.deleteGame(game.id);
-      return { deleted: true, joinCode };
-    } catch (err) {
-      app.log.error({ err }, '[POST /dev/cleanup] error');
-      return reply.status(500).send({ error: 'Cleanup failed' });
-    }
+  devRoute('POST', '/dev/cleanup', 'Cleanup failed', async (request) => {
+    const game = await findRequestedGame(request);
+    await gamesDb.deleteGame(game.id);
+    return { deleted: true, joinCode: game.joinCode };
   });
 
   // Fast-forwards an existing dev-seeded game to full-knowledge omniscience
@@ -512,68 +483,33 @@ export function registerDevRoutes(app: FastifyInstance) {
   // backfills an info token for every wire that doesn't already have one
   // (skips wires a real action already tokened/revealed, so it's safe to
   // call mid-game too, not just right after seeding).
-  app.post('/dev/reveal-all-tokens', async (request, reply) => {
-    try {
-      const { joinCode } = request.body as { joinCode?: string };
-      if (!joinCode) return reply.status(400).send({ error: 'joinCode is required' });
-
-      const game = await gamesDb.getGameByJoinCode(joinCode);
-      if (!game) return reply.status(404).send({ error: 'Game not found' });
-      if (game.status !== 'setup' && game.status !== 'active') {
-        return reply.status(400).send({ error: `Cannot reveal tokens for a game in '${game.status}' status` });
-      }
-
-      let updatedGame = game;
-      if (game.status === 'setup') {
-        updatedGame = await engine.completeSetup(game.id);
-      }
-
-      const [wires, existingTokens] = await Promise.all([
-        wiresDb.getWiresByGameId(game.id),
-        tokensDb.getInfoTokensByGameId(game.id),
-      ]);
-      const wiresWithTokens = new Set(existingTokens.map(t => t.wireId));
-
-      let created = 0;
-      for (const wire of wires) {
-        if (wire.value === null || wiresWithTokens.has(wire.id)) continue;
-        await tokensDb.createInfoToken(game.id, wire.id, wire.value, true);
-        created += 1;
-      }
-
-      await broadcastGameState(game.id, updatedGame);
-
-      return { joinCode, tokensCreated: created, game: updatedGame };
-    } catch (err) {
-      app.log.error({ err }, '[POST /dev/reveal-all-tokens] error');
-      return reply.status(500).send({ error: 'Reveal failed' });
+  devRoute('POST', '/dev/reveal-all-tokens', 'Reveal failed', async (request) => {
+    const game = await findRequestedGame(request);
+    if (!hasTokens(game.status)) {
+      throw new DevRequestError(400, `Cannot reveal tokens for a game in '${game.status}' status`);
     }
+
+    const updatedGame = game.status === 'setup' ? await engine.completeSetup(game.id) : game;
+    const tokensCreated = await createMissingTokens(game.id);
+    await broadcastGameState(game.id, updatedGame);
+
+    return { joinCode: game.joinCode, tokensCreated, game: updatedGame };
   });
 
   // #172 — the reveal-all undo: removes only dev-created info tokens
   // (dev_created = TRUE), leaving gameplay-placed tokens untouched. Does
   // NOT revert setup completion — if reveal-all completed setup, that
   // transition is one-way and the game stays active.
-  app.post('/dev/hide-dev-tokens', async (request, reply) => {
-    try {
-      const { joinCode } = request.body as { joinCode?: string };
-      if (!joinCode) return reply.status(400).send({ error: 'joinCode is required' });
-
-      const game = await gamesDb.getGameByJoinCode(joinCode);
-      if (!game) return reply.status(404).send({ error: 'Game not found' });
-      if (game.status !== 'setup' && game.status !== 'active') {
-        return reply.status(400).send({ error: `Cannot hide tokens for a game in '${game.status}' status` });
-      }
-
-      const tokensRemoved = await tokensDb.deleteDevInfoTokensByGameId(game.id);
-
-      await broadcastGameState(game.id, game);
-
-      return { joinCode, tokensRemoved, game };
-    } catch (err) {
-      app.log.error({ err }, '[POST /dev/hide-dev-tokens] error');
-      return reply.status(500).send({ error: 'Hide failed' });
+  devRoute('POST', '/dev/hide-dev-tokens', 'Hide failed', async (request) => {
+    const game = await findRequestedGame(request);
+    if (!hasTokens(game.status)) {
+      throw new DevRequestError(400, `Cannot hide tokens for a game in '${game.status}' status`);
     }
+
+    const tokensRemoved = await tokensDb.deleteDevInfoTokensByGameId(game.id);
+    await broadcastGameState(game.id, game);
+
+    return { joinCode: game.joinCode, tokensRemoved, game };
   });
 
   // Schema-currency check (#141) — reports whether every migration
@@ -583,13 +519,5 @@ export function registerDevRoutes(app: FastifyInstance) {
   // caught within one scheduled run instead of waiting for a human to
   // hit a missing column live. Dev-gated like every other /dev/* route —
   // prod is exempt per the #122 pattern (this never runs there).
-  app.get('/dev/migrations-status', async (_request, reply) => {
-    try {
-      const status = await getMigrationsStatus();
-      return status;
-    } catch (err) {
-      app.log.error({ err }, '[GET /dev/migrations-status] error');
-      return reply.status(500).send({ error: 'Migrations status check failed' });
-    }
-  });
+  devRoute('GET', '/dev/migrations-status', 'Migrations status check failed', getMigrationsStatus);
 }

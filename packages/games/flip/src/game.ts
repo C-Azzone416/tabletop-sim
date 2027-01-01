@@ -1,6 +1,13 @@
 import { shuffleCards } from '@tabletop/shared';
 import { buildFlipDeck, drawFromShoe } from './deck';
-import { eligibleTargets, isDuplicateNumber, nextActiveSeatIndex, nextSeatedIndex, playerIndex } from './rules';
+import {
+  eligibleTargets,
+  isDuplicateNumber,
+  nextActiveSeatIndex,
+  nextSeatedIndex,
+  playerIndex,
+  requireValidPlayers,
+} from './rules';
 import { hasSecondChance, isFlip7, scoreHandBreakdown } from './scoring';
 import type {
   FlipCardEffect,
@@ -17,23 +24,7 @@ export function startFlipGame(options: StartFlipGameOptions): FlipGameState {
   const players = options.players;
   const random = options.random ?? Math.random;
 
-  // #436 — deliberately left at 2, not raised to match the platform
-  // registry's floor of 3. This package is a rules implementation: Flip's
-  // rules genuinely work at 2 players, which is a true property of the
-  // game. The registry's minimum of 3 is product policy, not a rule, and
-  // belongs at that layer (@tabletop/shared's game-registry.ts) — encoding
-  // it here would conflate the two. engine.createGame validates every
-  // create_game against the registry's [min,max] before a room ever
-  // reaches this function (both the WS handler and /dev/seed funnel
-  // through it), so there is no reachable path to a 2-player Flip room
-  // regardless of this being more permissive. Do not "fix" this to 3 in a
-  // future dead-code/consistency sweep.
-  if (players.length < 2 || players.length > 5) {
-    throw new RangeError('Flip requires between two and five players');
-  }
-  if (new Set(players.map((player) => player.id)).size !== players.length) {
-    throw new Error('player ids must be unique');
-  }
+  requireValidPlayers(players);
 
   const shoe = shuffleCards(buildFlipDeck(), random);
   const dealerIndex = Math.min(Math.floor(random() * players.length), players.length - 1);
@@ -70,11 +61,10 @@ export function startRound(
 
   // #434 — a 'left' seat gets no opening card and never becomes turnPlayerId:
   // filtered out of the deal order entirely, not just skipped once reached.
-  const order: string[] = [];
-  for (let step = 1; step <= state.players.length; step += 1) {
-    const candidate = state.players[(state.dealerIndex + step) % state.players.length]!;
-    if (candidate.status !== 'left') order.push(candidate.id);
-  }
+  const afterDealer = state.dealerIndex + 1;
+  const order = [...state.players.slice(afterDealer), ...state.players.slice(0, afterDealer)]
+    .filter((player) => player.status !== 'left')
+    .map((player) => player.id);
 
   // #434 — 'left' is the one status this reset must NOT touch: busted/frozen
   // are round-scoped (everyone gets a clean 'active' start next round), but
@@ -109,11 +99,7 @@ export function hit(
 ): FlipGameState {
   requireLiveTurn(state, playerId);
   const drawn = drawCardTo({ ...state, resolutionLog: [] }, playerId, random, 'hit');
-
-  if (drawn.effect === 'number-flip7') return finalizeRound(drawn.state, playerId);
-  if (drawn.effect === 'freeze-drawn') return { ...drawn.state, pendingAction: { kind: 'freeze' } };
-  if (drawn.effect === 'flip3-drawn') return { ...drawn.state, pendingAction: { kind: 'flip3' } };
-  return finalizeLiveTurnIfSettled(drawn.state, playerId);
+  return stopForDraw(drawn, playerId) ?? finalizeLiveTurnIfSettled(drawn.state, playerId);
 }
 
 export function freeze(
@@ -122,8 +108,7 @@ export function freeze(
   random: () => number = Math.random,
 ): FlipGameState {
   requireLiveTurn(state, playerId);
-  const index = playerIndex(state.players, playerId);
-  const players = replacePlayer(state.players, index, { ...state.players[index]!, status: 'frozen' });
+  const players = updatePlayer(state.players, playerId, { status: 'frozen' });
   return finalizeLiveTurnIfSettled({ ...state, players, resolutionLog: [] }, playerId);
 }
 
@@ -136,13 +121,8 @@ export function chooseFreezeTarget(
   requirePendingAction(state, flipperId, 'freeze');
   requireEligibleTarget(state, targetId);
 
-  const index = playerIndex(state.players, targetId);
-  const players = replacePlayer(state.players, index, { ...state.players[index]!, status: 'frozen' });
-  const next: FlipGameState = { ...state, players, pendingAction: null, resolutionLog: [] };
-
-  if (next.dealQueue !== null) return advance(next, random);
-  const flipperTurnId = next.turnPlayerId!;
-  return finalizeLiveTurnIfSettled(advance(next, random), flipperTurnId);
+  const players = updatePlayer(state.players, targetId, { status: 'frozen' });
+  return resumePlay({ ...state, players, pendingAction: null, resolutionLog: [] }, random);
 }
 
 export function chooseFlip3Target(
@@ -154,16 +134,8 @@ export function chooseFlip3Target(
   requirePendingAction(state, flipperId, 'flip3');
   requireEligibleTarget(state, targetId);
 
-  const next: FlipGameState = {
-    ...state,
-    pendingAction: null,
-    flip3Stack: [...state.flip3Stack, { targetId, remaining: 3 }],
-    resolutionLog: [],
-  };
-
-  if (next.dealQueue !== null) return advance(next, random);
-  const flipperTurnId = next.turnPlayerId!;
-  return finalizeLiveTurnIfSettled(advance(next, random), flipperTurnId);
+  const flip3Stack = [...state.flip3Stack, { targetId, remaining: 3 }];
+  return resumePlay({ ...state, pendingAction: null, flip3Stack, resolutionLog: [] }, random);
 }
 
 /**
@@ -215,18 +187,15 @@ export function leaveGame(
   random: () => number = Math.random,
 ): FlipGameState {
   const index = playerIndex(state.players, playerId);
-  const player = state.players[index]!;
-  if (player.status === 'left') return state;
+  if (state.players[index]!.status === 'left') return state;
 
+  const players = updatePlayer(state.players, playerId, { status: 'left', hand: [] });
   if (state.phase !== 'round-in-progress') {
-    const players = replacePlayer(state.players, index, { ...player, status: 'left', hand: [] });
     const dealerIndex = state.dealerIndex === index ? nextSeatedIndex(players, index) : state.dealerIndex;
     return { ...state, players, dealerIndex, resolutionLog: [] };
   }
 
   const isTurnPlayer = state.turnPlayerId === playerId;
-
-  const players = replacePlayer(state.players, index, { ...player, status: 'left', hand: [] });
   const flip3Stack = isTurnPlayer
     ? [] // the whole cascade was theirs to resolve — abandon it entirely,
       // not just the level(s) that happened to target them
@@ -243,8 +212,7 @@ export function leaveGame(
   // knows how to: finish the opening deal if one is still running (skipping
   // them, already filtered out of dealQueue), otherwise pass the turn on —
   // which may itself end the round if nobody else is left to act.
-  if (current.dealQueue !== null) return advance(current, random);
-  return finalizeLiveTurnIfSettled(current, playerId);
+  return resumePlay(current, random);
 }
 
 // --- internals -------------------------------------------------------------
@@ -277,14 +245,21 @@ function requireEligibleTarget(state: FlipGameState, targetId: string): void {
   }
 }
 
-function replacePlayer(
+function updatePlayer(
   players: readonly FlipPlayerState[],
-  index: number,
-  next: FlipPlayerState,
+  playerId: string,
+  changes: Partial<FlipPlayerState>,
 ): FlipPlayerState[] {
+  const index = playerIndex(players, playerId);
   const copy = [...players];
-  copy[index] = next;
+  copy[index] = { ...copy[index]!, ...changes };
   return copy;
+}
+
+interface AppliedCard {
+  players: readonly FlipPlayerState[];
+  discard: readonly FlipCardInstance[];
+  effect: FlipCardEffect;
 }
 
 function applyCard(
@@ -292,55 +267,48 @@ function applyCard(
   recipientId: string,
   discard: readonly FlipCardInstance[],
   card: FlipCardInstance,
-): { players: readonly FlipPlayerState[]; discard: readonly FlipCardInstance[]; effect: FlipCardEffect } {
-  const index = playerIndex(players, recipientId);
-  const player = players[index]!;
+): AppliedCard {
+  const { hand } = players[playerIndex(players, recipientId)]!;
+
+  const keepCard = (effect: FlipCardEffect): AppliedCard => ({
+    players: updatePlayer(players, recipientId, { hand: [...hand, card] }),
+    discard,
+    effect,
+  });
+  const discardCard = (effect: FlipCardEffect): AppliedCard => ({ players, discard: [...discard, card], effect });
 
   if (card.kind === 'number') {
-    if (isDuplicateNumber(player.hand, card.value)) {
-      const secondChance = player.hand.find(
-        (candidate) => candidate.kind === 'action' && candidate.action === 'second-chance',
-      );
-      if (secondChance) {
-        const hand = player.hand.filter((candidate) => candidate.id !== secondChance.id);
-        return {
-          players: replacePlayer(players, index, { ...player, hand }),
-          discard: [...discard, card, secondChance],
-          effect: 'number-saved',
-        };
-      }
+    if (!isDuplicateNumber(hand, card.value)) {
+      return keepCard(isFlip7([...hand, card]) ? 'number-flip7' : 'number-added');
+    }
+    const secondChance = hand.find(
+      (candidate) => candidate.kind === 'action' && candidate.action === 'second-chance',
+    );
+    if (secondChance) {
+      const remaining = hand.filter((candidate) => candidate.id !== secondChance.id);
       return {
-        players: replacePlayer(players, index, { ...player, hand: [], status: 'busted' }),
-        discard: [...discard, ...player.hand, card],
-        effect: 'number-busted',
+        players: updatePlayer(players, recipientId, { hand: remaining }),
+        discard: [...discard, card, secondChance],
+        effect: 'number-saved',
       };
     }
-    const hand = [...player.hand, card];
     return {
-      players: replacePlayer(players, index, { ...player, hand }),
-      discard,
-      effect: isFlip7(hand) ? 'number-flip7' : 'number-added',
+      players: updatePlayer(players, recipientId, { hand: [], status: 'busted' }),
+      discard: [...discard, ...hand, card],
+      effect: 'number-busted',
     };
   }
 
-  if (card.kind === 'modifier') {
-    const hand = [...player.hand, card];
-    return { players: replacePlayer(players, index, { ...player, hand }), discard, effect: 'modifier-added' };
-  }
-
+  if (card.kind === 'modifier') return keepCard('modifier-added');
   if (card.action === 'second-chance') {
-    if (hasSecondChance(player.hand)) {
-      return { players, discard: [...discard, card], effect: 'second-chance-discarded' };
-    }
-    const hand = [...player.hand, card];
-    return { players: replacePlayer(players, index, { ...player, hand }), discard, effect: 'second-chance-gained' };
+    return hasSecondChance(hand) ? discardCard('second-chance-discarded') : keepCard('second-chance-gained');
   }
+  return discardCard(card.action === 'freeze' ? 'freeze-drawn' : 'flip3-drawn');
+}
 
-  if (card.action === 'freeze') {
-    return { players, discard: [...discard, card], effect: 'freeze-drawn' };
-  }
-
-  return { players, discard: [...discard, card], effect: 'flip3-drawn' };
+interface DrawnCard {
+  state: FlipGameState;
+  effect: FlipCardEffect;
 }
 
 function drawCardTo(
@@ -348,7 +316,7 @@ function drawCardTo(
   recipientId: string,
   random: () => number,
   context: FlipResolutionEvent['context'],
-): { state: FlipGameState; effect: FlipCardEffect } {
+): DrawnCard {
   const { card, shoe, discard } = drawFromShoe(state.shoe, state.discard, random);
   const applied = applyCard(state.players, recipientId, discard, card);
   const event: FlipResolutionEvent = { targetId: recipientId, card, effect: applied.effect, context };
@@ -365,14 +333,25 @@ function drawCardTo(
 }
 
 /**
+ * The result of a draw that stops play: a Flip 7 ends the round, and a Freeze
+ * or Flip 3 waits for its target choice. Null when play simply carries on.
+ */
+function stopForDraw({ state, effect }: DrawnCard, recipientId: string): FlipGameState | null {
+  if (effect === 'number-flip7') return finalizeRound(state, recipientId);
+  if (effect === 'freeze-drawn') return { ...state, pendingAction: { kind: 'freeze' } };
+  if (effect === 'flip3-drawn') return { ...state, pendingAction: { kind: 'flip3' } };
+  return null;
+}
+
+/**
  * Resolves everything automatic: dealing the opening card queue and
  * processing outstanding Flip 3 levels. Stops (returns) as soon as the round
  * ends, a target choice is needed, or nothing automatic is left to do.
  *
  * #507 — the server's turn-deadline signature (#502/#394) keys on
  * `resolutionLog`'s TRAILING entry to identify the draw behind whatever is
- * currently being timed. That's only correct because every one of this
- * function's six callers resets `resolutionLog` to `[]` (and nulls
+ * currently being timed. That's only correct because every public function
+ * that leads here resets `resolutionLog` to `[]` (and nulls
  * `pendingAction`) immediately before calling in — a convention enforced by
  * discipline, not by this function. The two asserts below turn a violation
  * of that convention into a loud failure on entry, instead of a silent
@@ -405,34 +384,20 @@ function advance(state: FlipGameState, random: () => number): FlipGameState {
     // every iteration; see this function's doc comment.
 
     if (current.flip3Stack.length > 0) {
-      const level = current.flip3Stack[current.flip3Stack.length - 1]!;
-      if (level.remaining === 0) {
-        current = { ...current, flip3Stack: current.flip3Stack.slice(0, -1) };
+      const outerLevels = current.flip3Stack.slice(0, -1);
+      const { targetId, remaining } = current.flip3Stack[current.flip3Stack.length - 1]!;
+      if (remaining === 0) {
+        current = { ...current, flip3Stack: outerLevels };
         continue;
       }
 
-      const drawn = drawCardTo(current, level.targetId, random, 'flip3');
-      current = {
-        ...drawn.state,
-        flip3Stack: [
-          ...drawn.state.flip3Stack.slice(0, -1),
-          { targetId: level.targetId, remaining: level.remaining - 1 },
-        ],
-      };
+      const drawn = drawCardTo(current, targetId, random, 'flip3');
+      const endsLevel = drawn.effect === 'number-busted' || drawn.effect === 'freeze-drawn';
+      const flip3Stack = endsLevel ? outerLevels : [...outerLevels, { targetId, remaining: remaining - 1 }];
+      current = { ...drawn.state, flip3Stack };
 
-      if (drawn.effect === 'number-flip7') return finalizeRound(current, level.targetId);
-      if (drawn.effect === 'number-busted') {
-        current = { ...current, flip3Stack: current.flip3Stack.slice(0, -1) };
-        continue;
-      }
-      if (drawn.effect === 'freeze-drawn') {
-        current = { ...current, flip3Stack: current.flip3Stack.slice(0, -1), pendingAction: { kind: 'freeze' } };
-        return current;
-      }
-      if (drawn.effect === 'flip3-drawn') {
-        current = { ...current, pendingAction: { kind: 'flip3' } };
-        return current;
-      }
+      const stopped = stopForDraw({ state: current, effect: drawn.effect }, targetId);
+      if (stopped) return stopped;
       continue;
     }
 
@@ -440,22 +405,19 @@ function advance(state: FlipGameState, random: () => number): FlipGameState {
       if (current.dealQueue.length === 0) {
         const nextIndex = nextActiveSeatIndex(current.players, current.dealerIndex);
         if (nextIndex === null) {
-          current = { ...current, dealQueue: null };
-          return finalizeRound(current, null);
+          return finalizeRound({ ...current, dealQueue: null }, null);
         }
         current = { ...current, dealQueue: null, turnPlayerId: current.players[nextIndex]!.id };
         continue;
       }
 
-      const queue = current.dealQueue;
-      const recipientId = queue[0]!;
-      current = { ...current, turnPlayerId: recipientId };
-      const drawn = drawCardTo(current, recipientId, random, 'deal');
-      current = { ...drawn.state, dealQueue: queue.slice(1) };
+      const recipientId = current.dealQueue[0]!;
+      const dealQueue = current.dealQueue.slice(1);
+      const drawn = drawCardTo({ ...current, turnPlayerId: recipientId }, recipientId, random, 'deal');
+      current = { ...drawn.state, dealQueue };
 
-      if (drawn.effect === 'number-flip7') return finalizeRound(current, recipientId);
-      if (drawn.effect === 'freeze-drawn') return { ...current, pendingAction: { kind: 'freeze' } };
-      if (drawn.effect === 'flip3-drawn') return { ...current, pendingAction: { kind: 'flip3' } };
+      const stopped = stopForDraw({ state: current, effect: drawn.effect }, recipientId);
+      if (stopped) return stopped;
       continue;
     }
 
@@ -463,6 +425,16 @@ function advance(state: FlipGameState, random: () => number): FlipGameState {
   }
 
   return current;
+}
+
+/**
+ * Carries on once a target choice or a departure has been applied: finishes
+ * the opening deal if one is still running, otherwise resolves any Flip 3
+ * left and passes the turn on from the player whose turn it was.
+ */
+function resumePlay(state: FlipGameState, random: () => number): FlipGameState {
+  const advanced = advance(state, random);
+  return state.dealQueue === null ? finalizeLiveTurnIfSettled(advanced, state.turnPlayerId!) : advanced;
 }
 
 /** After a live-turn action fully settles (no pending choice, no Flip 3 left), passes the turn on or ends the round. */
@@ -524,30 +496,15 @@ function finalizeRound(state: FlipGameState, flip7PlayerId: string | null): Flip
     lastRoundResult: roundResult,
   };
 
-  if (maxTotal < 200) {
-    return {
-      ...base,
-      dealerIndex: nextSeatedIndex(scoredPlayers, state.dealerIndex),
-      phase: 'awaiting-round-start',
-      winnerId: null,
-    };
-  }
-
   const leaders = seated.filter((player) => player.totalScore === maxTotal);
-  const winner =
-    leaders.length === 1
-      ? leaders[0]!
-      : (() => {
-          const maxRoundScore = Math.max(...leaders.map((player) => scores[player.id]!));
-          const roundLeaders = leaders.filter((player) => scores[player.id] === maxRoundScore);
-          return roundLeaders.length === 1 ? roundLeaders[0]! : null;
-        })();
-
-  if (winner) {
-    return { ...base, phase: 'game-over', winnerId: winner.id };
+  const maxRoundScore = Math.max(...leaders.map((player) => scores[player.id]!));
+  const roundLeaders = leaders.filter((player) => scores[player.id] === maxRoundScore);
+  if (maxTotal >= 200 && roundLeaders.length === 1) {
+    return { ...base, phase: 'game-over', winnerId: roundLeaders[0]!.id };
   }
 
-  // Still tied even on the final round's score: play another full round.
+  // Nobody has reached 200, or the leaders are still tied even on the final
+  // round's score: play another full round.
   return {
     ...base,
     dealerIndex: nextSeatedIndex(scoredPlayers, state.dealerIndex),

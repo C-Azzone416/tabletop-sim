@@ -1,7 +1,7 @@
 import type { WebSocket } from 'ws';
 import { discardFrames, sendFrame } from './socket-send.js';
 import type { AuthenticatedUser } from './auth.js';
-import type { LobbyConfigValue } from '@tabletop/shared';
+import type { LobbyConfigValue, ServerMessage } from '@tabletop/shared';
 
 interface ConnectionInfo {
   playerId: string;
@@ -176,22 +176,17 @@ export function getGameSockets(gameId: string): Map<string, WebSocket> {
 }
 
 export function getPlayerSocket(gameId: string, playerId: string): WebSocket | undefined {
-  const gameMap = gameConnections.get(gameId);
-  return gameMap?.get(playerId);
+  return gameConnections.get(gameId)?.get(playerId);
 }
 
-export function sendToPlayer(gameId: string, playerId: string, message: unknown): void {
-  const gameMap = gameConnections.get(gameId);
-  if (!gameMap) return;
-  const socket = gameMap.get(playerId);
+export function sendToPlayer(gameId: string, playerId: string, message: ServerMessage): void {
+  const socket = getPlayerSocket(gameId, playerId);
   if (socket) sendFrame(socket, JSON.stringify(message));
 }
 
-export function broadcastToGame(gameId: string, message: unknown, excludePlayerId?: string): void {
-  const gameMap = gameConnections.get(gameId);
-  if (!gameMap) return;
+export function broadcastToGame(gameId: string, message: ServerMessage, excludePlayerId?: string): void {
   const data = JSON.stringify(message);
-  for (const [playerId, socket] of gameMap) {
+  for (const [playerId, socket] of getGameSockets(gameId)) {
     if (playerId !== excludePlayerId) sendFrame(socket, data);
   }
 }

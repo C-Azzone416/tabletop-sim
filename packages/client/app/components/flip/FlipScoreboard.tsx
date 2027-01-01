@@ -10,44 +10,23 @@
 // the round. Deriving a score here would risk showing Caroline a number that
 // disagrees with the engine's.
 //
-// Props are a local interface rather than engine types on purpose: this keeps
-// the component renderable and testable before #360 lands, and swapping in
-// real types later is an import change, not a rewrite.
+// Props are the wire types from @tabletop/shared, narrowed to the fields this
+// table shows. #396 — FlipTableView.players already carries them in exactly
+// this shape, so FlipGameRoot passes its players straight in; resist the urge
+// to reshape them. `name` is the one they joined the lobby with (#365).
 
-export interface FlipScoreBreakdown {
-  numbersSum: number;
-  plusSum: number;
-  hasX2: boolean;
-  /** 15 or 0. Added after the multiplier and never doubled (#358). */
-  flip7Bonus: number;
-  total: number;
-  busted: boolean;
-}
+import type { FlipPlayerView, FlipRoundScoreView } from "@tabletop/shared";
 
-export interface FlipRoundScore {
-  roundNumber: number;
-  score: number;
-  busted: boolean;
-  flip7: boolean;
-  breakdown: FlipScoreBreakdown | null;
-}
-
-export interface FlipScoreboardPlayer {
-  id: string;
-  /** The name they joined the lobby with (#365). */
-  name: string;
-  rounds: readonly FlipRoundScore[];
-  /** #471 — departed: the row stays, with its score, marked "Left". */
-  hasLeft?: boolean;
-}
+export type FlipRoundScore = FlipRoundScoreView;
+// #471 — a departed player's row stays, with its score, marked "Left".
+export type FlipScoreboardPlayer = Pick<FlipPlayerView, "id" | "name" | "rounds"> & Partial<Pick<FlipPlayerView, "status">>;
 
 interface FlipScoreboardProps {
   players: readonly FlipScoreboardPlayer[];
-  /** Highlighted as at-or-past the win threshold. */
-  winThreshold?: number;
 }
 
-export const FLIP_WIN_THRESHOLD = 200;
+/** Totals at or past this are highlighted. */
+const FLIP_WIN_THRESHOLD = 200;
 
 export function cumulativeTotal(rounds: readonly FlipRoundScore[]): number {
   return rounds.reduce((sum, round) => sum + round.score, 0);
@@ -64,23 +43,18 @@ export function describeRound(round: FlipRoundScore): string | null {
   const parts = round.breakdown;
   if (!parts) return null;
 
-  const segments: string[] = [];
-  if (parts.plusSum > 0) segments.push(`${parts.numbersSum} + ${parts.plusSum}`);
-  else segments.push(`${parts.numbersSum}`);
-
-  if (parts.hasX2) segments.push("×2");
-  if (parts.flip7Bonus > 0) segments.push(`+ ${parts.flip7Bonus} bonus`);
+  const extras: string[] = [];
+  if (parts.plusSum > 0) extras.push(`+ ${parts.plusSum}`);
+  if (parts.hasX2) extras.push("×2");
+  if (parts.flip7Bonus > 0) extras.push(`+ ${parts.flip7Bonus} bonus`);
 
   // Nothing beyond the bare number sum — the total already says it.
-  if (!parts.hasX2 && parts.flip7Bonus === 0 && parts.plusSum === 0) return null;
+  if (extras.length === 0) return null;
 
-  return segments.join(" ");
+  return [parts.numbersSum, ...extras].join(" ");
 }
 
-export function FlipScoreboard({
-  players,
-  winThreshold = FLIP_WIN_THRESHOLD,
-}: FlipScoreboardProps) {
+export function FlipScoreboard({ players }: FlipScoreboardProps) {
   const roundNumbers = [
     ...new Set(players.flatMap((p) => p.rounds.map((r) => r.roundNumber))),
   ].sort((a, b) => a - b);
@@ -114,14 +88,14 @@ export function FlipScoreboard({
           <tbody>
             {players.map((player) => {
               const total = cumulativeTotal(player.rounds);
-              const hasWon = total >= winThreshold;
+              const hasWon = total >= FLIP_WIN_THRESHOLD;
               const byRound = new Map(player.rounds.map((r) => [r.roundNumber, r]));
 
               return (
                 <tr key={player.id} className="border-t border-outline">
                   <th scope="row" className="px-2 py-1 text-left font-medium text-ink">
                     {player.name}
-                    {player.hasLeft && (
+                    {player.status === "left" && (
                       <>
                         {" "}
                         <span
@@ -161,9 +135,9 @@ export function FlipScoreboard({
                     {hasWon && (
                       <span
                         className="ml-1 rounded-cab border border-outline bg-surface px-1.5 py-0.5 text-xs font-medium text-ink-muted"
-                        title={`At or past ${winThreshold}`}
+                        title={`At or past ${FLIP_WIN_THRESHOLD}`}
                       >
-                        {winThreshold}+
+                        {FLIP_WIN_THRESHOLD}+
                       </span>
                     )}
                   </td>

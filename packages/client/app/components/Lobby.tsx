@@ -101,7 +101,6 @@ export function Lobby({
   // statement rather than a control — no separate "offers no control"
   // branch needed here.
   const registryEntry = getGameById(gameType ?? "wire-game");
-  const playerCountLocked = allPlayersReady;
 
   // #319: the lobby holds the config value but never interprets it — the slot
   // for the room's game type owns its shape, its panel, its start label and
@@ -141,9 +140,9 @@ export function Lobby({
   // being replaced — this crashes today's newly-added transition test
   // otherwise (`config.mission` on a config that's `undefined` mid-load, or
   // a leftover Wire Game config reaching a different game's `toStartArg`).
-  const effectiveConfig =
-    slot && configGameId !== slot.gameId ? slot.createDefaultConfig(configContext) : config;
+  let effectiveConfig = config;
   if (slot && configGameId !== slot.gameId) {
+    effectiveConfig = slot.createDefaultConfig(configContext);
     setConfigGameId(slot.gameId);
     setConfig(effectiveConfig);
   }
@@ -184,8 +183,6 @@ export function Lobby({
   // can't yet be sure of the captain's pick is the exact "wrong
   // information to everyone but one person" problem it exists to fix).
   const displayConfig = isCaptain ? effectiveConfig : lobbyConfig;
-
-  const ConfigPanel = slot?.Panel;
 
   const handleStartGame = () => {
     if (isStarting || !slot || !canStart) return;
@@ -271,10 +268,10 @@ export function Lobby({
             game={registryEntry}
             value={maxPlayers}
             onChange={onChangePlayerCount}
-            disabled={playerCountLocked}
+            disabled={allPlayersReady}
             minSelectable={players.length}
           />
-          {playerCountLocked ? (
+          {allPlayersReady ? (
             <p className="mt-2 text-xs text-ink-muted">
               Locked — everyone is ready.
             </p>
@@ -304,12 +301,12 @@ export function Lobby({
         #333 — slot is null only while the room has not loaded yet; render
         nothing for that window rather than guessing a game's panel.
       */}
-      {slot && ConfigPanel && (isCaptain || lobbyConfig !== null) && (
+      {slot && (isCaptain || lobbyConfig !== null) && (
         <div className="w-full max-w-sm">
           <h3 className="mb-3 text-sm font-medium uppercase tracking-wide text-ink-muted">
             {slot.title}
           </h3>
-          <ConfigPanel
+          <slot.Panel
             config={displayConfig}
             onChange={setConfig}
             canEdit={isCaptain}

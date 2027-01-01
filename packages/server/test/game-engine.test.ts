@@ -35,7 +35,7 @@ vi.mock("../src/db/players.js", () => ({
 }));
 
 vi.mock("../src/db/wires.js", () => ({
-  createWire: vi.fn(),
+  createWires: vi.fn(),
   getWireById: vi.fn(),
   getWiresByGameId: vi.fn(),
   getWiresByPlayerId: vi.fn(),
@@ -473,7 +473,7 @@ describe("game-engine", () => {
 
       await engine.startFlipRoom("g1", "p0");
 
-      expect(mockWiresDb.createWire).not.toHaveBeenCalled();
+      expect(mockWiresDb.createWires).not.toHaveBeenCalled();
     });
 
     it("sets the room active so the Flip client renders it", async () => {
@@ -545,8 +545,8 @@ describe("game-engine", () => {
       mockGamesDb.updateGameStatus.mockResolvedValue(setupGame);
       mockGamesDb.updateCurrentTurn.mockResolvedValue({ ...setupGame, currentTurnPlayerId: "p1" });
       mockGamesDb.updateDetonatorMax.mockResolvedValue({ ...setupGame, currentTurnPlayerId: "p1", detonatorMax: 1 });
-      mockWiresDb.createWire.mockImplementation(async (_gid, _pid, val, col, pos) =>
-        makeWire({ gameId: "g1", value: val, color: col, rackPosition: pos })
+      mockWiresDb.createWires.mockImplementation(async (_gid, dealt) =>
+        dealt.map(({ value, color, rackPosition }) => makeWire({ gameId: "g1", value, color, rackPosition }))
       );
 
       const result = await engine.startGame("g1", "p1");
@@ -578,8 +578,8 @@ describe("game-engine", () => {
       mockGamesDb.updateGameStatus.mockResolvedValue(setupGame);
       mockGamesDb.updateCurrentTurn.mockResolvedValue({ ...setupGame, currentTurnPlayerId: "p1" });
       mockGamesDb.updateDetonatorMax.mockResolvedValue({ ...setupGame, currentTurnPlayerId: "p1", detonatorMax: 3 });
-      mockWiresDb.createWire.mockImplementation(async (_gid, _pid, val, col, pos) =>
-        makeWire({ gameId: "g1", value: val, color: col, rackPosition: pos })
+      mockWiresDb.createWires.mockImplementation(async (_gid, dealt) =>
+        dealt.map(({ value, color, rackPosition }) => makeWire({ gameId: "g1", value, color, rackPosition }))
       );
 
       const result = await engine.startGame("g1", "p1");
@@ -609,8 +609,8 @@ describe("game-engine", () => {
       mockGamesDb.updateGameStatus.mockResolvedValue(setupGame);
       mockGamesDb.updateCurrentTurn.mockResolvedValue({ ...setupGame, currentTurnPlayerId: "p1" });
       mockGamesDb.updateDetonatorMax.mockResolvedValue({ ...setupGame, currentTurnPlayerId: "p1", detonatorMax: expectedLives });
-      mockWiresDb.createWire.mockImplementation(async (_gid, _pid, val, col, pos) =>
-        makeWire({ gameId: "g1", value: val, color: col, rackPosition: pos })
+      mockWiresDb.createWires.mockImplementation(async (_gid, dealt) =>
+        dealt.map(({ value, color, rackPosition }) => makeWire({ gameId: "g1", value, color, rackPosition }))
       );
 
       const result = await engine.startGame("g1", "p1");
@@ -656,8 +656,8 @@ describe("game-engine", () => {
       mockGamesDb.updateGameStatus.mockResolvedValue(setupGame);
       mockGamesDb.updateCurrentTurn.mockResolvedValue({ ...setupGame, currentTurnPlayerId: "p1" });
       mockGamesDb.updateDetonatorMax.mockResolvedValue({ ...setupGame, currentTurnPlayerId: "p1", detonatorMax: 1 });
-      mockWiresDb.createWire.mockImplementation(async (_gid, _pid, val, col, pos) =>
-        makeWire({ gameId: "g1", value: val, color: col, rackPosition: pos })
+      mockWiresDb.createWires.mockImplementation(async (_gid, dealt) =>
+        dealt.map(({ value, color, rackPosition }) => makeWire({ gameId: "g1", value, color, rackPosition }))
       );
 
       const result = await engine.startGame("g1", "p1");
@@ -701,8 +701,8 @@ describe("game-engine", () => {
         mockGamesDb.updateGameStatus.mockResolvedValue(setupGame);
         mockGamesDb.updateCurrentTurn.mockResolvedValue(setupGame);
         mockGamesDb.updateDetonatorMax.mockResolvedValue(setupGame);
-        mockWiresDb.createWire.mockImplementation(async (_gid, _pid, val, col, pos) =>
-          makeWire({ gameId: "g1", value: val, color: col, rackPosition: pos })
+        mockWiresDb.createWires.mockImplementation(async (_gid, dealt) =>
+          dealt.map(({ value, color, rackPosition }) => makeWire({ gameId: "g1", value, color, rackPosition }))
         );
 
         const result = await engine.startGame("g1", "p1", 2);
@@ -728,8 +728,8 @@ describe("game-engine", () => {
         mockGamesDb.updateGameStatus.mockResolvedValue(setupGame);
         mockGamesDb.updateCurrentTurn.mockResolvedValue(setupGame);
         mockGamesDb.updateDetonatorMax.mockResolvedValue(setupGame);
-        mockWiresDb.createWire.mockImplementation(async (_gid, _pid, val, col, pos) =>
-          makeWire({ gameId: "g1", value: val, color: col, rackPosition: pos })
+        mockWiresDb.createWires.mockImplementation(async (_gid, dealt) =>
+          dealt.map(({ value, color, rackPosition }) => makeWire({ gameId: "g1", value, color, rackPosition }))
         );
 
         const result = await engine.startGame("g1", "p1", 8);
@@ -769,8 +769,8 @@ describe("game-engine", () => {
       mockGamesDb.updateGameStatus.mockResolvedValue(setupGame);
       mockGamesDb.updateCurrentTurn.mockResolvedValue({ ...setupGame, currentTurnPlayerId: "p1" });
       mockGamesDb.updateDetonatorMax.mockResolvedValue({ ...setupGame, currentTurnPlayerId: "p1", detonatorMax: 1 });
-      mockWiresDb.createWire.mockImplementation(async (_gid, _pid, val, col, pos) =>
-        makeWire({ gameId: "g1", value: val, color: col, rackPosition: pos })
+      mockWiresDb.createWires.mockImplementation(async (_gid, dealt) =>
+        dealt.map(({ value, color, rackPosition }) => makeWire({ gameId: "g1", value, color, rackPosition }))
       );
       return { game, players };
     }
@@ -2471,8 +2471,8 @@ describe("game-engine", () => {
         mockGamesDb.updateGameStatus.mockResolvedValue({ ...resetGame, status: "setup" });
         mockGamesDb.updateCurrentTurn.mockResolvedValue(resetGame);
         mockGamesDb.updateDetonatorMax.mockResolvedValue(resetGame);
-        mockWiresDb.createWire.mockImplementation(async (gameId, playerId, value, color, rackPosition) =>
-          makeWire({ id: `fresh-${rackPosition}`, gameId, playerId, value, color, rackPosition }),
+        mockWiresDb.createWires.mockImplementation(async (gameId, dealt) =>
+          dealt.map((wire) => makeWire({ id: `fresh-${wire.rackPosition}`, gameId, ...wire })),
         );
 
         const startResult = await engine.startGame("g1", "p1", 1);

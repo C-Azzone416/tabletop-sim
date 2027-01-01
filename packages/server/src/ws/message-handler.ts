@@ -1,6 +1,7 @@
 import type { WebSocket } from 'ws';
 import type { ClientMessage, Game, GameId, LobbyConfigValue, ServerMessage, Turn, Wire } from '@tabletop/shared';
 import { DEV_SEAT_SWITCH_CLOSE_CODE, isAvailableGameId } from '@tabletop/shared';
+import { devToolingEnabled } from '../dev-tooling.js';
 import * as engine from '../engine/game-engine.js';
 import * as gamesDb from '../db/games.js';
 import { sendFrame } from './socket-send.js';
@@ -18,6 +19,16 @@ function getAuthenticatedUser(socket: WebSocket) {
   return user;
 }
 
+function requireSeat(socket: WebSocket) {
+  const info = connManager.getConnectionInfo(socket);
+  if (!info) throw new Error('Not connected to a game');
+  return info;
+}
+
+function send(socket: WebSocket, message: ServerMessage): void {
+  sendFrame(socket, JSON.stringify(message));
+}
+
 const MAX_NAME_LENGTH = 20;
 
 function isNonEmptyString(val: unknown): val is string {
@@ -28,12 +39,50 @@ function isValidName(val: unknown): val is string {
   return isNonEmptyString(val) && val.length <= MAX_NAME_LENGTH;
 }
 
+function isPositiveInteger(val: unknown): val is number {
+  return typeof val === 'number' && Number.isInteger(val) && val >= 1;
+}
+
+function isMission(val: unknown): val is number {
+  return isPositiveInteger(val) && val <= 8;
+}
+
+// Messages whose whole payload is zero or more non-empty strings. Only the
+// fields named here are passed on, so nothing else a client sends gets through.
+//
+// #387 — for the Flip entries this is a shape check only: whether this player
+// may take the action, and whether the target is legal, are decided server-side
+// in flip-actions.ts against the engine. Note there is no acting-player field
+// to validate — the actor comes from the socket binding.
+const STRING_FIELDS: { readonly [type: string]: readonly string[] | undefined } = {
+  place_info_token: ['wireId'],
+  propose_dual_cut: ['targetWireId', 'guessedValue'],
+  complete_dual_cut: ['ownWireId'],
+  solo_cut: ['wireValue'],
+  double_detector: ['targetWireId', 'targetWireId2'],
+  reveal_reds: [],
+  player_ready: [],
+  leave_game: [],
+  flip_start_round: [],
+  flip_hit: [],
+  flip_freeze: [],
+  flip_choose_freeze_target: ['targetPlayerId'],
+  flip_choose_flip3_target: ['targetPlayerId'],
+};
+
 function validateMessage(parsed: unknown): ClientMessage | null {
   if (typeof parsed !== 'object' || parsed === null || !('type' in parsed)) return null;
   const msg = parsed as Record<string, unknown>;
   const decisionId = typeof msg.type === 'string' && msg.type.startsWith('flip_') ? msg.decisionId : undefined;
   if (decisionId !== undefined && (!isNonEmptyString(decisionId) || decisionId.length > 256)) return null;
   const decision = decisionId === undefined ? {} : { decisionId };
+
+  if (typeof msg.type === 'string' && Object.hasOwn(STRING_FIELDS, msg.type)) {
+    const fields = STRING_FIELDS[msg.type]!;
+    if (!fields.every(field => isNonEmptyString(msg[field]))) return null;
+    const payload = Object.fromEntries(fields.map(field => [field, msg[field]]));
+    return { type: msg.type, ...payload, ...decision } as ClientMessage;
+  }
 
   switch (msg.type) {
     case 'create_game':
@@ -42,70 +91,27 @@ function validateMessage(parsed: unknown): ClientMessage | null {
       // rejected by engine.createGame's registry lookup (#437), the actual
       // security gate (never trust the client with a DB-bound value).
       if (!isValidName(msg.playerName) || !isNonEmptyString(msg.gameType)) return null;
-      if (typeof msg.maxPlayers !== 'number' || !Number.isInteger(msg.maxPlayers) || msg.maxPlayers < 1) return null;
+      if (!isPositiveInteger(msg.maxPlayers)) return null;
       return { type: 'create_game', playerName: msg.playerName, gameType: msg.gameType as GameId, maxPlayers: msg.maxPlayers };
     case 'join_game':
       if (!isNonEmptyString(msg.joinCode) || !isValidName(msg.playerName)) return null;
       return { type: 'join_game', joinCode: msg.joinCode, playerName: msg.playerName };
-    case 'start_game': {
-      const mission = msg.mission;
-      if (mission !== undefined) {
-        if (typeof mission !== 'number' || !Number.isInteger(mission) || mission < 1 || mission > 8) return null;
-      }
-      return { type: 'start_game', mission: mission ?? 1 };
-    }
-    case 'place_info_token':
-      if (!isNonEmptyString(msg.wireId)) return null;
-      return { type: 'place_info_token', wireId: msg.wireId };
-    case 'propose_dual_cut':
-      if (!isNonEmptyString(msg.targetWireId) || !isNonEmptyString(msg.guessedValue)) return null;
-      return { type: 'propose_dual_cut', targetWireId: msg.targetWireId, guessedValue: msg.guessedValue };
+    case 'start_game':
+      if (msg.mission !== undefined && !isMission(msg.mission)) return null;
+      return { type: 'start_game', mission: msg.mission ?? 1 };
     case 'respond_dual_cut':
       if (typeof msg.accepted !== 'boolean') return null;
       return { type: 'respond_dual_cut', accepted: msg.accepted };
-    case 'complete_dual_cut':
-      if (!isNonEmptyString(msg.ownWireId)) return null;
-      return { type: 'complete_dual_cut', ownWireId: msg.ownWireId };
-    case 'solo_cut':
-      if (!isNonEmptyString(msg.wireValue)) return null;
-      return { type: 'solo_cut', wireValue: msg.wireValue };
-    case 'double_detector':
-      if (!isNonEmptyString(msg.targetWireId) || !isNonEmptyString(msg.targetWireId2)) return null;
-      return { type: 'double_detector', targetWireId: msg.targetWireId, targetWireId2: msg.targetWireId2 };
-    case 'reveal_reds':
-      return { type: 'reveal_reds' };
-    case 'player_ready':
-      return { type: 'player_ready' };
-    case 'next_mission': {
-      const mission = msg.mission;
-      if (typeof mission !== 'number' || !Number.isInteger(mission) || mission < 1 || mission > 8) return null;
-      return { type: 'next_mission', mission };
-    }
-    // #387 — Flip actions. Shape check only: whether this player may take the
-    // action, and whether the target is legal, are decided server-side in
-    // flip-actions.ts against the engine. Note there is no acting-player field
-    // to validate — the actor comes from the socket binding.
-    case 'flip_start_round':
-      return { type: 'flip_start_round', ...decision };
-    case 'flip_hit':
-      return { type: 'flip_hit', ...decision };
-    case 'flip_freeze':
-      return { type: 'flip_freeze', ...decision };
-    case 'flip_choose_freeze_target':
-      if (!isNonEmptyString(msg.targetPlayerId)) return null;
-      return { type: 'flip_choose_freeze_target', targetPlayerId: msg.targetPlayerId, ...decision };
-    case 'flip_choose_flip3_target':
-      if (!isNonEmptyString(msg.targetPlayerId)) return null;
-      return { type: 'flip_choose_flip3_target', targetPlayerId: msg.targetPlayerId, ...decision };
-    case 'leave_game':
-      return { type: 'leave_game' };
+    case 'next_mission':
+      if (!isMission(msg.mission)) return null;
+      return { type: 'next_mission', mission: msg.mission };
     case 'update_player_count':
       // Shape check only — whether the requester is the host, whether the
       // room is still in the lobby, whether it's locked, and whether the
       // value is within the game's registry bounds/current occupancy are
       // all engine.updatePlayerCount's job (#438), the same split #437 uses
       // for create_game's own maxPlayers.
-      if (typeof msg.maxPlayers !== 'number' || !Number.isInteger(msg.maxPlayers) || msg.maxPlayers < 1) return null;
+      if (!isPositiveInteger(msg.maxPlayers)) return null;
       return { type: 'update_player_count', maxPlayers: msg.maxPlayers };
     case 'update_lobby_config':
       // Shape check only, and a loose one — the platform never interprets
@@ -350,8 +356,7 @@ async function handleCreateGame(socket: WebSocket, _playerName: string, gameType
   // first update_lobby_config shortly after this, once its panel resolves
   // a default. Never anything other than null here — nothing has run yet
   // that could have set one for a room that didn't exist a moment ago.
-  const response: ServerMessage = { type: 'game_created', game, player, lobbyConfig: null };
-  sendFrame(socket, JSON.stringify(response));
+  send(socket, { type: 'game_created', game, player, lobbyConfig: null });
 }
 
 /**
@@ -367,8 +372,7 @@ async function handleCreateGame(socket: WebSocket, _playerName: string, gameType
  * Flip 3 target choice visible to the whole table.
  */
 async function handleFlipAction(socket: WebSocket, action: FlipActionKind, decisionId?: string): Promise<void> {
-  const info = connManager.getConnectionInfo(socket);
-  if (!info) throw new Error('Not connected to a game');
+  const info = requireSeat(socket);
 
   const game = await withTimeout(gamesDb.getGameById(info.gameId), 'getGameById');
   if (!game) throw new Error('Game not found');
@@ -396,18 +400,16 @@ async function joinRoom(socket: WebSocket, joinCode: string): Promise<void> {
   // #329 — carries whatever the captain has already picked, so a late
   // joiner sees the live selection immediately rather than waiting for
   // the captain's next change to broadcast one.
-  const response: ServerMessage = {
+  send(socket, {
     type: 'joined_game',
     game,
     player,
     players,
     lobbyConfig: connManager.getLobbyConfig(game.id),
-  };
-  sendFrame(socket, JSON.stringify(response));
+  });
 
   // Notify others
-  const notification: ServerMessage = { type: 'player_joined', player };
-  connManager.broadcastToGame(game.id, notification, player.id);
+  connManager.broadcastToGame(game.id, { type: 'player_joined', player }, player.id);
 
   // #445 — broadcastGameState queries the roster fresh itself now, rather
   // than trusting this `players` snapshot (which is only ever correct for
@@ -416,8 +418,7 @@ async function joinRoom(socket: WebSocket, joinCode: string): Promise<void> {
 }
 
 async function handleStartGame(socket: WebSocket, mission: number): Promise<void> {
-  const info = connManager.getConnectionInfo(socket);
-  if (!info) throw new Error('Not connected to a game');
+  const info = requireSeat(socket);
 
   // #402 — branch before engine.startGame, which is wire-game shaped end to
   // end. Running it for a Flip room dealt 24 wire tiles into it, landed on
@@ -441,17 +442,13 @@ async function handleStartGame(socket: WebSocket, mission: number): Promise<void
   connManager.clearLobbyConfig(info.gameId);
 
   // Send game_started with per-player wire views
-  const gameSockets = connManager.getGameSockets(info.gameId);
-  for (const [playerId, playerSocket] of gameSockets) {
-    const playerWires = buildPlayerView(wires, playerId);
-    const response: ServerMessage = { type: 'game_started', game, players, wires: playerWires, candidates };
-    sendFrame(playerSocket, JSON.stringify(response));
+  for (const [playerId, playerSocket] of connManager.getGameSockets(info.gameId)) {
+    send(playerSocket, { type: 'game_started', game, players, wires: buildPlayerView(wires, playerId), candidates });
   }
 }
 
 async function handleNextMission(socket: WebSocket, mission: number): Promise<void> {
-  const info = connManager.getConnectionInfo(socket);
-  if (!info) throw new Error('Not connected to a game');
+  const info = requireSeat(socket);
 
   const { game } = await engine.executeNextMission(info.gameId, info.playerId, mission);
 
@@ -465,8 +462,7 @@ async function handleNextMission(socket: WebSocket, mission: number): Promise<vo
 }
 
 async function handlePlaceInfoToken(socket: WebSocket, wireId: string): Promise<void> {
-  const info = connManager.getConnectionInfo(socket);
-  if (!info) throw new Error('Not connected to a game');
+  const info = requireSeat(socket);
 
   await engine.executePlaceInfoToken(info.gameId, info.playerId, wireId);
 
@@ -475,27 +471,24 @@ async function handlePlaceInfoToken(socket: WebSocket, wireId: string): Promise<
 }
 
 async function handleProposeDualCut(socket: WebSocket, targetWireId: string, guessedValue: string): Promise<void> {
-  const info = connManager.getConnectionInfo(socket);
-  if (!info) throw new Error('Not connected to a game');
+  const info = requireSeat(socket);
 
-  const { game: _game, wire, targetPlayer } = await engine.executeProposeDualCut(info.gameId, info.playerId, targetWireId, guessedValue);
+  const { wire, targetPlayer } = await engine.executeProposeDualCut(info.gameId, info.playerId, targetWireId, guessedValue);
 
-  const notification: ServerMessage = {
+  connManager.broadcastToGame(info.gameId, {
     type: 'dual_cut_proposed',
     proposingPlayerId: info.playerId,
     targetPlayerId: targetPlayer.id,
     targetWireId: wire.id,
     targetWireRackPosition: wire.rackPosition,
     guessedValue,
-  };
-  connManager.broadcastToGame(info.gameId, notification);
+  });
 }
 
 // Each player gets the turn with only the wire values they may see.
 function sendTurnResult(gameId: string, turn: Turn, game: Game, updatedWires: Wire[]): void {
   for (const [playerId, playerSocket] of connManager.getGameSockets(gameId)) {
-    const response: ServerMessage = { type: 'turn_result', turn, game, updatedWires: buildPlayerView(updatedWires, playerId) };
-    sendFrame(playerSocket, JSON.stringify(response));
+    send(playerSocket, { type: 'turn_result', turn, game, updatedWires: buildPlayerView(updatedWires, playerId) });
   }
 }
 
@@ -508,8 +501,7 @@ function announceGameOver(gameId: string, game: Game, lostReason: string): 'won'
 }
 
 async function handleRespondDualCut(socket: WebSocket, accepted: boolean): Promise<ActionResult> {
-  const info = connManager.getConnectionInfo(socket);
-  if (!info) throw new Error('Not connected to a game');
+  const info = requireSeat(socket);
 
   const result = await engine.executeRespondDualCut(info.gameId, info.playerId, accepted);
 
@@ -520,13 +512,12 @@ async function handleRespondDualCut(socket: WebSocket, accepted: boolean): Promi
 
     // Notify the proposer to complete their half of the dual cut
     const pendingWire = updatedWires[0];
-    const correctMsg: ServerMessage = {
+    connManager.broadcastToGame(info.gameId, {
       type: 'dual_cut_correct',
       targetWireId: pendingWire.id,
       targetWireRackPosition: pendingWire.rackPosition,
       targetWireColor: pendingWire.color!,
-    };
-    connManager.broadcastToGame(info.gameId, correctMsg);
+    });
     return 'success';
   }
 
@@ -540,8 +531,7 @@ async function handleRespondDualCut(socket: WebSocket, accepted: boolean): Promi
 }
 
 async function handleCompleteDualCut(socket: WebSocket, ownWireId: string): Promise<ActionResult> {
-  const info = connManager.getConnectionInfo(socket);
-  if (!info) throw new Error('Not connected to a game');
+  const info = requireSeat(socket);
 
   const { turn, game, updatedWires } = await engine.executeCompleteDualCut(info.gameId, info.playerId, ownWireId);
 
@@ -553,8 +543,7 @@ async function handleCompleteDualCut(socket: WebSocket, ownWireId: string): Prom
 }
 
 async function handleSoloCut(socket: WebSocket, wireValue: string): Promise<ActionResult> {
-  const info = connManager.getConnectionInfo(socket);
-  if (!info) throw new Error('Not connected to a game');
+  const info = requireSeat(socket);
 
   const { turn, game, updatedWires } = await engine.executeSoloCut(info.gameId, info.playerId, wireValue);
 
@@ -566,22 +555,19 @@ async function handleSoloCut(socket: WebSocket, wireValue: string): Promise<Acti
 }
 
 async function handleDoubleDetector(socket: WebSocket, targetWireId: string, targetWireId2: string): Promise<void> {
-  const info = connManager.getConnectionInfo(socket);
-  if (!info) throw new Error('Not connected to a game');
+  const info = requireSeat(socket);
 
   const { turn, game } = await engine.executeDoubleDetector(info.gameId, info.playerId, targetWireId, targetWireId2);
 
   // Only the requesting player sees the result detail
-  const response: ServerMessage = { type: 'turn_result', turn, game, updatedWires: [] };
-  sendFrame(socket, JSON.stringify(response));
+  send(socket, { type: 'turn_result', turn, game, updatedWires: [] });
 
   // Others just see that a turn happened (with no wire details)
   connManager.broadcastToGame(info.gameId, { type: 'turn_result', turn: { ...turn, result: null }, game, updatedWires: [] }, info.playerId);
 }
 
 async function handleRevealReds(socket: WebSocket): Promise<void> {
-  const info = connManager.getConnectionInfo(socket);
-  if (!info) throw new Error('Not connected to a game');
+  const info = requireSeat(socket);
 
   const { turn, game, updatedWires } = await engine.executeRevealReds(info.gameId, info.playerId);
 
@@ -590,13 +576,11 @@ async function handleRevealReds(socket: WebSocket): Promise<void> {
 }
 
 async function handlePlayerReady(socket: WebSocket): Promise<void> {
-  const info = connManager.getConnectionInfo(socket);
-  if (!info) throw new Error('Not connected to a game');
+  const info = requireSeat(socket);
 
   const { players } = await engine.executePlayerReady(info.gameId, info.playerId);
 
-  const response: ServerMessage = { type: 'players_updated', players };
-  connManager.broadcastToGame(info.gameId, response);
+  connManager.broadcastToGame(info.gameId, { type: 'players_updated', players });
 }
 
 // #438 — no bespoke ack. Every other lobby mutation (join, ready) sends
@@ -605,8 +589,7 @@ async function handlePlayerReady(socket: WebSocket): Promise<void> {
 // change without a refresh" true for free rather than something built
 // twice.
 async function handleUpdatePlayerCount(socket: WebSocket, maxPlayers: number): Promise<void> {
-  const info = connManager.getConnectionInfo(socket);
-  if (!info) throw new Error('Not connected to a game');
+  const info = requireSeat(socket);
 
   const { game } = await engine.updatePlayerCount(info.gameId, info.playerId, maxPlayers);
 
@@ -621,14 +604,12 @@ async function handleUpdatePlayerCount(socket: WebSocket, maxPlayers: number): P
 // validateMessage above — same split update_player_count uses between
 // shape (there) and business rules (here/the engine).
 async function handleUpdateLobbyConfig(socket: WebSocket, config: LobbyConfigValue): Promise<void> {
-  const info = connManager.getConnectionInfo(socket);
-  if (!info) throw new Error('Not connected to a game');
+  const info = requireSeat(socket);
 
   await withTimeout(engine.assertCanUpdateLobbyConfig(info.gameId, info.playerId), 'assertCanUpdateLobbyConfig');
 
   connManager.setLobbyConfig(info.gameId, config);
-  const update: ServerMessage = { type: 'lobby_config_updated', config };
-  connManager.broadcastToGame(info.gameId, update);
+  connManager.broadcastToGame(info.gameId, { type: 'lobby_config_updated', config });
 }
 
 // Explicit leave and grace expiry share the same transaction and notices.
@@ -647,10 +628,6 @@ async function performLeave(gameId: string, playerId: string, socket?: WebSocket
     // departure taking the room below its player floor), decided by the
     // engine rather than hardcoded here — see engine.leaveGame/
     // dispatchFlipMidGameLeave for where each reason string is chosen.
-    const notice: ServerMessage = {
-      type: 'room_closed',
-      reason: result.reason,
-    };
     clearRoomTimers(gameId);
     // #329 — the room no longer exists; nothing left to preview a config for.
     connManager.clearLobbyConfig(gameId);
@@ -664,7 +641,7 @@ async function performLeave(gameId: string, playerId: string, socket?: WebSocket
       // Drop queued frames for the former seat before sending the terminal
       // notice. Its own retry survives removal of the room and its timers.
       connManager.removeConnection(playerSocket);
-      sendFrame(playerSocket, JSON.stringify(notice));
+      send(playerSocket, { type: 'room_closed', reason: result.reason });
     }
     return;
   }
@@ -676,13 +653,12 @@ async function performLeave(gameId: string, playerId: string, socket?: WebSocket
   // performLeave/engine.leaveGame, so a non-host disconnecting mid-game
   // produces the identical notice a deliberate leave does, just without a
   // client-side warning (there's nothing left connected to warn).
-  const notice: ServerMessage = {
+  connManager.broadcastToGame(gameId, {
     type: 'player_left',
     playerId: result.leftPlayer.id,
     playerName: result.leftPlayer.name,
     gameEnded: result.gameEnded,
-  };
-  connManager.broadcastToGame(gameId, notice);
+  });
 
   await publishGameState(gameId);
 }
@@ -779,11 +755,7 @@ export function handleDisconnect(socket: WebSocket, closeCode?: number, log?: Ac
   // CONSTRAINT (desert-dove): production's window must not change, and this
   // check is what keeps that true regardless of what leaks past the
   // client-side gate.
-  const isDevSeatSwitch =
-    closeCode === DEV_SEAT_SWITCH_CLOSE_CODE &&
-    process.env.ENABLE_DEV_SEED === 'true' &&
-    process.env.NODE_ENV !== 'production';
-  if (isDevSeatSwitch) return;
+  if (closeCode === DEV_SEAT_SWITCH_CLOSE_CODE && devToolingEnabled()) return;
 
   const reclaimed = () => connManager.getPlayerSocket(info.gameId, info.playerId)
     || connManager.hasPendingLeave(info.playerId);
@@ -798,11 +770,9 @@ export function handleDisconnect(socket: WebSocket, closeCode?: number, log?: Ac
   // #448 — purely informational: they have not left (that only becomes
   // true if the grace window above actually elapses), so remaining clients
   // can show a "give them a moment" indicator rather than nothing at all.
-  const reconnectingNotice: ServerMessage = { type: 'player_reconnecting', playerId: info.playerId };
-  connManager.broadcastToGame(info.gameId, reconnectingNotice);
+  connManager.broadcastToGame(info.gameId, { type: 'player_reconnecting', playerId: info.playerId });
 }
 
 function sendError(socket: WebSocket, message: string): void {
-  const response: ServerMessage = { type: 'error', message };
-  sendFrame(socket, JSON.stringify(response));
+  send(socket, { type: 'error', message });
 }

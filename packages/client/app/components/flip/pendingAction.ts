@@ -1,47 +1,17 @@
 /**
  * Pure decision/narration logic for #363 (Freeze / Flip 3 targeting).
- *
- * Deliberately local, narrow types rather than importing from
- * @tabletop/game-flip: as of this file, #362 (table UI) is not yet a PR and
- * #361's server action routes for hit/freeze/chooseFreezeTarget/
- * chooseFlip3Target don't exist yet, so there is nothing to wire this into
- * end-to-end. Keeping the shape local and matching the engine's own field
- * names (targetId/effect/context, mirroring FlipResolutionEvent; status,
- * mirroring FlipPlayerStatus) means swapping in the real engine types later
- * is a type-import change, not a rewrite — same boundary pattern SeatRail's
- * local FlipSeat used ahead of #360/#361 landing.
  */
 
-// #434 — 'left' added to mirror the engine's FlipPlayerStatus/wire
-// FlipPlayerStatusView (a departed non-host seat). Type-only sync, same as
-// engine-types.ts's identical addition — the leave UI itself is still held
-// pending #454.
-export type FlipPlayerStatusView = 'active' | 'frozen' | 'busted' | 'left';
+import type {
+  FlipActionKind,
+  FlipPlayerView,
+  FlipResolutionEventView as FlipResolutionEventWithCard,
+} from '@tabletop/shared';
 
-export interface FlipPendingTargetPlayer {
-  readonly id: string;
-  readonly name: string;
-  readonly status: FlipPlayerStatusView;
-}
+export type FlipPendingTargetPlayer = Pick<FlipPlayerView, 'id' | 'name' | 'status'>;
 
-export type FlipActionCardKind = 'freeze' | 'flip3' | 'second-chance';
-
-export type FlipResolutionEffectView =
-  | 'number-added'
-  | 'number-busted'
-  | 'number-saved'
-  | 'number-flip7'
-  | 'modifier-added'
-  | 'second-chance-gained'
-  | 'second-chance-discarded'
-  | 'freeze-drawn'
-  | 'flip3-drawn';
-
-export interface FlipResolutionEventView {
-  readonly targetId: string;
-  readonly effect: FlipResolutionEffectView;
-  readonly context: 'deal' | 'hit' | 'flip3';
-}
+/** The narration never looks at the card itself, only at what drawing it did. */
+export type FlipResolutionEventView = Omit<FlipResolutionEventWithCard, 'card'>;
 
 /**
  * Freeze, Flip 3 and Second Chance must each be identifiable without colour
@@ -49,7 +19,7 @@ export interface FlipResolutionEventView {
  * 2026-09-10): every one carries its own icon and its own label, never
  * colour alone.
  */
-export const ACTION_CARD_DISPLAY: Readonly<Record<FlipActionCardKind, { readonly icon: string; readonly label: string }>> = {
+export const ACTION_CARD_DISPLAY: Readonly<Record<FlipActionKind, { readonly icon: string; readonly label: string }>> = {
   freeze: { icon: '❄', label: 'Freeze' },
   flip3: { icon: '➌', label: 'Flip 3' },
   'second-chance': { icon: '♥', label: 'Second Chance' },

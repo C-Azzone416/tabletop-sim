@@ -10,11 +10,10 @@
  * game-over owe nobody — the dev view should hold still there, not jump.
  */
 
-export interface ActingSeatFlipView {
-  readonly phase: "awaiting-round-start" | "round-in-progress" | "round-over" | "game-over";
-  readonly dealerId: string;
-  readonly turnPlayerId: string | null;
-  readonly pendingAction: { readonly flipperId: string } | null;
+import type { FlipPendingActionView, FlipTableView } from "@tabletop/shared";
+
+export interface ActingSeatFlipView extends Pick<FlipTableView, "phase" | "dealerId" | "turnPlayerId"> {
+  readonly pendingAction: Pick<FlipPendingActionView, "flipperId"> | null;
 }
 
 export function actingPlayerId(flip: ActingSeatFlipView): string | null {

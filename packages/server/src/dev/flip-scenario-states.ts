@@ -18,8 +18,8 @@
 import {
   buildFlipDeck,
   buildFlipGameState,
+  cardSignature,
   flipCards,
-  type FlipCardDefinition,
   type FlipCardInstance,
   type FlipGameState,
 } from '@tabletop/game-flip';
@@ -35,12 +35,6 @@ type ScenarioBuilder = (seats: readonly FlipScenarioSeat[]) => FlipGameState;
 /** Seats beyond the ones a scenario cares about still need to exist and be sane. */
 function seatAt(seats: readonly FlipScenarioSeat[], index: number): FlipScenarioSeat {
   return seats[index % seats.length]!;
-}
-
-function signature(card: FlipCardDefinition): string {
-  if (card.kind === 'number') return `number:${card.value}`;
-  if (card.kind === 'modifier') return `modifier:${card.modifier}`;
-  return `action:${card.action}`;
 }
 
 /**
@@ -64,10 +58,10 @@ function stackedShoe(
 ): FlipCardInstance[] {
   const remaining = buildFlipDeck('rest');
   for (const card of [...top, ...placed]) {
-    const index = remaining.findIndex((candidate) => signature(candidate) === signature(card));
+    const index = remaining.findIndex((candidate) => cardSignature(candidate) === cardSignature(card));
     if (index === -1) {
       throw new Error(
-        `scenario places more "${signature(card)}" cards than the Flip deck contains`,
+        `scenario places more "${cardSignature(card)}" cards than the Flip deck contains`,
       );
     }
     remaining.splice(index, 1);
@@ -75,92 +69,56 @@ function stackedShoe(
   return [...top, ...remaining];
 }
 
+/**
+ * Seat 1 is to act with `hand`, optionally with seat 2 holding `targetHand`,
+ * and `top` names the next cards drawn.
+ */
+function stackedScenario(
+  hand: readonly string[],
+  top: readonly string[],
+  targetHand?: readonly string[],
+): ScenarioBuilder {
+  return (seats) => {
+    const actorId = seatAt(seats, 1).id;
+    const actorCards = flipCards(hand);
+    const targetCards = flipCards(targetHand ?? []);
+    return buildFlipGameState({
+      players: [...seats],
+      hands: { [actorId]: actorCards, ...(targetHand && { [seatAt(seats, 2).id]: targetCards }) },
+      shoe: stackedShoe(flipCards(top), [...actorCards, ...targetCards]),
+      turnPlayerId: actorId,
+    });
+  };
+}
+
 const builders: Record<FlipScenarioName, ScenarioBuilder> = {
   // Six unique numbers held, the seventh on top. One Hit ends the round with
   // a Flip 7: +15 on top of the hand, and every other player scores what they
   // hold at that moment.
-  'flip7-ready': (seats) => {
-    const hero = seatAt(seats, 1);
-    const hand = flipCards(['1', '2', '3', '4', '5', '6']);
-    return buildFlipGameState({
-      players: [...seats],
-      hands: { [hero.id]: hand },
-      shoe: stackedShoe(flipCards(['7']), hand),
-      turnPlayerId: hero.id,
-    });
-  },
+  'flip7-ready': stackedScenario(['1', '2', '3', '4', '5', '6'], ['7']),
 
   // Flip 3 on top for the flipper; the chosen target holds a duplicate of the
-  // very next card. Exercises "target busts -> remaining cards are NOT dealt".
-  'flip3-bust': (seats) => {
-    const flipper = seatAt(seats, 1);
-    const target = seatAt(seats, 2);
-    const flipperHand = flipCards(['2']);
-    const targetHand = flipCards(['9']);
-    return buildFlipGameState({
-      players: [...seats],
-      hands: { [flipper.id]: flipperHand, [target.id]: targetHand },
-      // flipper draws Flip 3; the target is then dealt 9 (a duplicate -> bust),
-      // and the two cards behind it must never reach the table.
-      shoe: stackedShoe(flipCards(['flip3', '9', '4', '5']), [...flipperHand, ...targetHand]),
-      turnPlayerId: flipper.id,
-    });
-  },
+  // very next card. Exercises "target busts -> remaining cards are NOT dealt":
+  // the flipper draws Flip 3; the target is then dealt 9 (a duplicate -> bust),
+  // and the two cards behind it must never reach the table.
+  'flip3-bust': stackedScenario(['2'], ['flip3', '9', '4', '5'], ['9']),
 
   // A Flip 3 whose dealt cards contain another Flip 3. The nested one resolves
   // fully, then the outstanding flips of the outer one continue.
-  'flip3-nested': (seats) => {
-    const flipper = seatAt(seats, 1);
-    const hand = flipCards(['2']);
-    return buildFlipGameState({
-      players: [...seats],
-      hands: { [flipper.id]: hand },
-      shoe: stackedShoe(flipCards(['flip3', '3', 'flip3', '4', '5', '6', '7']), hand),
-      turnPlayerId: flipper.id,
-    });
-  },
+  'flip3-nested': stackedScenario(['2'], ['flip3', '3', 'flip3', '4', '5', '6', '7']),
 
   // A Freeze drawn during a Flip 3. Freeze wins: the remaining cards stop.
-  'flip3-freeze': (seats) => {
-    const flipper = seatAt(seats, 1);
-    const hand = flipCards(['2']);
-    return buildFlipGameState({
-      players: [...seats],
-      hands: { [flipper.id]: hand },
-      shoe: stackedShoe(flipCards(['flip3', '3', 'freeze', '4', '5']), hand),
-      turnPlayerId: flipper.id,
-    });
-  },
+  'flip3-freeze': stackedScenario(['2'], ['flip3', '3', 'freeze', '4', '5']),
 
   // Holding a Second Chance with a duplicate on top: the save path. Both cards
   // discard, the turn ends, and no bust is recorded.
-  'second-chance-save': (seats) => {
-    const hero = seatAt(seats, 1);
-    const hand = flipCards(['9', 'second-chance']);
-    return buildFlipGameState({
-      players: [...seats],
-      hands: { [hero.id]: hand },
-      shoe: stackedShoe(flipCards(['9']), hand),
-      turnPlayerId: hero.id,
-    });
-  },
+  'second-chance-save': stackedScenario(['9', 'second-chance'], ['9']),
 
   // A save partway through a Flip 3. Unlike a bust or a freeze, surviving does
-  // NOT end the target's participation, so the deal must continue.
-  'second-chance-midflip3': (seats) => {
-    const flipper = seatAt(seats, 1);
-    const target = seatAt(seats, 2);
-    const flipperHand = flipCards(['2']);
-    const targetHand = flipCards(['9', 'second-chance']);
-    return buildFlipGameState({
-      players: [...seats],
-      hands: { [flipper.id]: flipperHand, [target.id]: targetHand },
-      // Flip 3 -> target draws 9 (saved by the Second Chance) -> the 4 and 5
-      // behind it must STILL be dealt: surviving does not end participation.
-      shoe: stackedShoe(flipCards(['flip3', '9', '4', '5']), [...flipperHand, ...targetHand]),
-      turnPlayerId: flipper.id,
-    });
-  },
+  // NOT end the target's participation, so the deal must continue: the target
+  // draws 9 (saved by the Second Chance), and the 4 and 5 behind it must STILL
+  // be dealt.
+  'second-chance-midflip3': stackedScenario(['2'], ['flip3', '9', '4', '5'], ['9', 'second-chance']),
 
   // Three cards left mid-round: the fourth draw forces the discard to be
   // shuffled back in immediately, with no round boundary.

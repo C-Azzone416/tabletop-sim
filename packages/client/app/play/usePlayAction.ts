@@ -27,7 +27,7 @@ export type PlayActionMode = "idle" | "creating" | "joining";
  */
 export function usePlayAction() {
   const router = useRouter();
-  const { data: session, status: sessionStatus } = useSession();
+  const { data: session } = useSession();
   const [mode, setMode] = useState<PlayActionMode>("idle");
   const [actionError, setActionError] = useState("");
 
@@ -83,9 +83,8 @@ export function usePlayAction() {
   }, [disconnect]);
 
   /**
-   * Generic entry point: put the screen into `nextMode`, arm the timeout and
-   * send `message`. Screens with their own message shape (#316's
-   * `create_game { gameType }`) use this directly.
+   * Shared by both actions below: put the screen into `nextMode`, arm the
+   * timeout and send `message`.
    */
   const startAction = (nextMode: Exclude<PlayActionMode, "idle">, message: ClientMessage) => {
     if (mode !== "idle" || !playerName) return false;
@@ -119,17 +118,13 @@ export function usePlayAction() {
   };
 
   return {
-    session,
-    sessionStatus,
     playerName,
-    profileId,
     mode,
     isBusy: mode !== "idle",
     connectionStatus: status,
     /** Feed straight into <ErrorToast message={...} />. */
     errorMessage: actionError || state.error,
     dismissError,
-    startAction,
     createGame,
     joinGame,
   };

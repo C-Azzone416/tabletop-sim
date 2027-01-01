@@ -16,6 +16,14 @@ export function apiHeaders(base: Record<string, string> = {}): Record<string, st
   return API_ACCESS_KEY ? { ...base, "x-api-key": API_ACCESS_KEY } : base;
 }
 
+export function postJson(path: string, body: unknown): Promise<Response> {
+  return fetch(`${SERVER_URL}${path}`, {
+    method: "POST",
+    headers: apiHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(body),
+  });
+}
+
 // For the WebSocket upgrade — browsers can't set custom headers on the
 // handshake, so the same secret rides as a query param instead, read by the
 // server's identical gate hook.
