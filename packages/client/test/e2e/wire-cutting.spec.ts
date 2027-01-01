@@ -67,6 +67,43 @@ test("solo cut on two matching-value wires succeeds and cuts both wires", async 
   }
 });
 
+// ── Test: Solo cut — validation shows live for everyone (#254) ─────────────
+//
+// A solo cut used to send only the turn result, so the "Validated" list
+// stayed stale until a reload or the next dual cut.
+
+test("Given two players at the table, When one solo cuts a number, Then both see it validated without a reload", async ({
+  page,
+  browser,
+}) => {
+  const seed = await seedSoloCutLegalGame(1);
+  const other = seed.players.find((p) => p.profileId !== seed.profileId)!;
+  const otherContext = await browser.newContext();
+  const otherPage = await otherContext.newPage();
+
+  try {
+    await page.goto(gameUrl(seed));
+    await otherPage.goto(gameUrl({ ...seed, profileId: other.profileId, playerName: other.name }));
+    const slots = [page, otherPage].map((p) => p.getByTitle(`blue ${seed.soloCutValue}`, { exact: true }));
+    for (const slot of slots) await expect(slot).toHaveClass(/bg-game-table/, { timeout: 10_000 });
+
+    const matching = page
+      .locator('[data-testid="player-rack"]')
+      .first()
+      .locator("button[data-wire-position]")
+      .filter({ hasText: new RegExp(`^${seed.soloCutValue}$`) });
+    await page.getByRole("button", { name: "Solo Cut" }).click();
+    await matching.nth(0).click();
+    await matching.nth(1).click();
+    await page.getByRole("button", { name: "Confirm Solo Cut" }).click();
+
+    for (const slot of slots) await expect(slot).toHaveClass(/bg-p4/, { timeout: 5_000 });
+  } finally {
+    await otherContext.close();
+    await cleanupGame(seed.joinCode);
+  }
+});
+
 // ── Test: Solo cut — wrong/loss outcome (BLOCKED) ──────────────────────────
 //
 // Not implementable against the current client: the Solo Cut UI only enables

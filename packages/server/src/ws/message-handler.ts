@@ -560,6 +560,8 @@ async function handleSoloCut(socket: WebSocket, wireValue: string): Promise<Acti
 
   sendTurnResult(info.gameId, turn, game, updatedWires);
 
+  await publishGameState(info.gameId, game);
+
   return announceGameOver(info.gameId, game, 'Detonator reached skull!') ?? 'success';
 }
 
