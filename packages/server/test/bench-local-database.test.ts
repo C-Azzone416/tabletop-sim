@@ -1,4 +1,6 @@
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -14,6 +16,8 @@ const refused = [
   ["an option that changes the port", "postgres://user@localhost:55433/app?port=5432"],
   ["the shared local port", "postgres://user@localhost:5432/app"],
   ["a port that is not written out", "postgres://user@localhost/app"],
+  ["a space in front, which the driver reads differently", " postgres://user@localhost:55433/app"],
+  ["a tab inside", "postgres://user@local\thost:55433/app"],
   ["something that is not an address", "localhost:55433"],
 ] as const;
 
@@ -22,20 +26,28 @@ const run = (command: string, args: string[], address: string) =>
 
 describe("the speed scripts' database check", () => {
   it.each(refused)("refuses %s, without printing it", (_, address) => {
-    const result = run("node", [path.join(lean, "local-database.mjs")], address);
+    const result = run("node", [path.join(lean, "check-local-database.mjs")], address);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("needs postgres://");
     expect(result.stderr).not.toContain(address);
   });
 
   it.each(["localhost", "127.0.0.1"])("accepts a disposable database on %s", (host) => {
-    expect(run("node", [path.join(lean, "local-database.mjs")], `postgresql://user:pw@${host}:55433/app`).status).toBe(0);
+    expect(run("node", [path.join(lean, "check-local-database.mjs")], `postgresql://user:pw@${host}:55433/app`).status).toBe(0);
   });
 
-  it("stops the server-start script before it does anything", () => {
-    const result = run("bash", [path.join(lean, "bench-boot.sh"), "/no/such/checkout", "39412"], refused[1][1]);
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("needs postgres://");
-    expect(result.stderr).not.toContain("/no/such/checkout");
+  it.each(["its own folder", "a linked folder"])("stops the server-start script, run from %s, before it does anything", (from) => {
+    const temp = mkdtempSync(path.join(tmpdir(), "lean-link-"));
+    try {
+      const link = path.join(temp, "lean");
+      symlinkSync(lean, link);
+      const script = path.join(from === "a linked folder" ? link : lean, "bench-boot.sh");
+      const result = run("bash", [script, "/no/such/checkout", "39412"], refused[1][1]);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("needs postgres://");
+      expect(result.stderr).not.toContain("/no/such/checkout");
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
   });
 });
