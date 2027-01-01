@@ -59,6 +59,7 @@ export function makeWire(overrides: Partial<Wire> = {}): Wire {
     value: "3",
     color: "blue",
     rackPosition: 1, // 1-based, matching wire-dealer.ts's real convention (#147)
+    stand: 1,
     status: "hidden",
     ...overrides,
   };

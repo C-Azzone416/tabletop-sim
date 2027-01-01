@@ -1,7 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { dealWires, drawColorGroup, buildDeck, computeWireCounts, computeTraySizes } from "../src/engine/wire-dealer.js";
+import { dealWires, drawColorGroup, buildDeck, computeStands, computeTraySizes } from "../src/engine/wire-dealer.js";
 import { MISSION_CONFIGS } from "@tabletop/shared";
 import type { MissionConfig } from "@tabletop/shared";
+
+/** Each player's whole hand, index 0 = captain. */
+const computeWireCounts = (totalWires: number, playerCount: number) =>
+  computeStands(totalWires, playerCount).map((sizes) => sizes.reduce((sum, size) => sum + size, 0));
 
 describe("wire-dealer", () => {
   describe("full blue deals (#554)", () => {
@@ -69,6 +73,75 @@ describe("wire-dealer", () => {
     );
   });
 
+  describe("separate stands (#554)", () => {
+    const deals = [1, 2, 3, 4, 5, 6, 7, 8].flatMap(mission => [2, 3, 4, 5].map(playerCount => ({ mission, playerCount })));
+    const deal = (mission: number, playerCount: number) => {
+      const players = Array.from({ length: playerCount }, (_, i) => `p${i}`);
+      const captain = players[1]; // deliberately not first
+      const { wires } = dealWires(players, captain, mission);
+      const standsOf = (player: string) => {
+        const hand = wires.filter(w => w.playerId === player);
+        return [...new Set(hand.map(w => w.stand))].map(stand => hand.filter(w => w.stand === stand));
+      };
+      return { players, captain, wires, standsOf };
+    };
+
+    it.each([
+      [24, 2, [[6, 6], [6, 6]]], [24, 3, [[6, 6], [6], [6]]],
+      [16, 2, [[4, 4], [4, 4]]], [16, 3, [[4, 4], [4], [4]]],
+      [49, 2, [[13, 12], [12, 12]]], [49, 3, [[13, 12], [12], [12]]], [49, 4, [[13], [12], [12], [12]]],
+      [50, 2, [[13, 12], [13, 12]]], [50, 3, [[13, 12], [13], [12]]], [50, 4, [[13], [13], [12], [12]]],
+      [50, 5, [[10], [10], [10], [10], [10]]],
+    ])("Given %i wires and %i players, When split into stands, Then the sizes are as even as possible, captain first", (total, playerCount, expected) => {
+      expect(computeStands(total, playerCount)).toEqual(expected);
+    });
+
+    it.each(deals)("Given mission $mission and $playerCount players, When dealt, Then each stand is sorted on its own, low to high", ({ mission, playerCount }) => {
+      const { players, captain, standsOf } = deal(mission, playerCount);
+      for (const player of players) {
+        const stands = standsOf(player);
+        const two = playerCount === 2 || (playerCount === 3 && player === captain);
+        expect(stands).toHaveLength(two ? 2 : 1);
+        expect(stands.map(s => s[0].stand)).toEqual(two ? [1, 2] : [1]);
+        for (const stand of stands) {
+          const values = stand.map(w => Number(w.value));
+          expect(values).toEqual([...values].sort((a, b) => a - b));
+        }
+        // Positions count on from one stand to the next, so each is unique.
+        expect(stands.flat().map(w => w.rackPosition)).toEqual(stands.flat().map((_, i) => i + 1));
+      }
+    });
+
+    it("Given two players on any mission, When dealt many times, Then the two stands are not one sorted row cut in half", () => {
+      for (let mission = 1; mission <= 8; mission++) {
+        const overlapping = Array.from({ length: 30 }, () => deal(mission, 2).standsOf("p0"))
+          .filter(([one, two]) => Number(two[0].value) < Number(one.at(-1)!.value));
+        expect(overlapping.length, `mission ${mission}`).toBeGreaterThan(0);
+      }
+    });
+
+    it.each(deals.filter(d => d.mission >= 3))(
+      "Given mission $mission and $playerCount players, When dealt, Then yellow and red sit in their numerical spot on their stand",
+      ({ mission, playerCount }) => {
+        for (let i = 0; i < 20; i++) {
+          const { players, standsOf, wires } = deal(mission, playerCount);
+          const colored = wires.filter(w => w.color !== "blue");
+          expect(colored.length).toBe(mission <= 4 ? 1 : 2);
+          for (const stand of players.flatMap(standsOf)) {
+            for (const [at, wire] of stand.entries()) {
+              if (wire.color === "blue") continue;
+              // Yellow 4.1 and red 4.5 go after every blue 4 and before every blue 5.
+              const number = Math.floor(Number(wire.value));
+              const blue = (part: typeof stand) => part.filter(w => w.color === "blue").map(w => Number(w.value));
+              expect(blue(stand.slice(0, at)).every(v => v <= number)).toBe(true);
+              expect(blue(stand.slice(at + 1)).every(v => v > number)).toBe(true);
+            }
+          }
+        }
+      },
+    );
+  });
+
   describe("dealWires — Mission 1 (default)", () => {
     it("deals 24 wires total for 2 players (12 each)", () => {
       const { wires } = dealWires(["p1", "p2"], "p1");
@@ -126,9 +199,10 @@ describe("wire-dealer", () => {
       expect(positions).toEqual(Array.from({ length: 12 }, (_, i) => i + 1));
     });
 
-    it("sorts wires by value within each player rack", () => {
+    it.each([1, 2])("sorts wires by value on stand %i of a player's two", (stand) => {
       const { wires } = dealWires(["p1", "p2"], "p1");
-      const p1Wires = wires.filter((w) => w.playerId === "p1");
+      const p1Wires = wires.filter((w) => w.playerId === "p1" && w.stand === stand);
+      expect(p1Wires).toHaveLength(6);
       for (let i = 1; i < p1Wires.length; i++) {
         expect(Number(p1Wires[i].value)).toBeGreaterThanOrEqual(
           Number(p1Wires[i - 1].value)
@@ -208,9 +282,10 @@ describe("wire-dealer", () => {
       }
     });
 
-    it("racks a mixed-color hand as a single ascending numeric sequence (no color grouping)", () => {
+    it.each([1, 2])("racks stand %i of a mixed-color hand as a single ascending numeric sequence (no color grouping)", (stand) => {
       const { wires } = dealWires(["p1", "p2"], "p1", 3);
-      const p1Wires = wires.filter((w) => w.playerId === "p1");
+      const p1Wires = wires.filter((w) => w.playerId === "p1" && w.stand === stand);
+      expect(p1Wires).toHaveLength(4);
       const values = p1Wires.map((w) => Number(w.value));
       const sorted = [...values].sort((a, b) => a - b);
       expect(values).toEqual(sorted);
@@ -261,10 +336,11 @@ describe("wire-dealer", () => {
     // correctness never depends on which colors happen to land together)
     // and separately confirms all three colors actually appear across the
     // deal, so this isn't vacuously true on an all-blue hand.
-    it("racks a full yellow+red+blue mix as a single ascending numeric sequence, no color grouping", () => {
+    it("racks each stand of a full yellow+red+blue mix as a single ascending numeric sequence, no color grouping", () => {
       const { wires } = dealWires(["p1", "p2"], "p1", 8);
-      for (const pid of ["p1", "p2"]) {
-        const hand = wires.filter((w) => w.playerId === pid);
+      for (const [pid, stand] of [["p1", 1], ["p1", 2], ["p2", 1], ["p2", 2]] as const) {
+        const hand = wires.filter((w) => w.playerId === pid && w.stand === stand);
+        expect(hand).toHaveLength(stand === 1 ? 13 : 12);
         const values = hand.map((w) => Number(w.value));
         const sorted = [...values].sort((a, b) => a - b);
         expect(values).toEqual(sorted);

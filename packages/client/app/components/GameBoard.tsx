@@ -14,6 +14,7 @@ import { ValidationTracker } from "./ValidationTracker";
 import { TurnIndicator } from "./TurnIndicator";
 import { ActionPanel, type ActionMode } from "./ActionPanel";
 import { ReconnectingBadge } from "./ReconnectingBadge";
+import { wireLabel, wireName } from "../lib/wireName";
 
 interface GameBoardProps {
   game: Game;
@@ -118,6 +119,7 @@ export function GameBoard({
   const isTarget = pendingDualCut?.targetPlayerId === localPlayerId;
   const pendingTargetPlayer = players.find((p) => p.id === pendingDualCut?.targetPlayerId);
   const pendingProposerPlayer = players.find((p) => p.id === pendingDualCut?.proposingPlayerId);
+  const pendingCutWire = wires.find((w) => w.id === pendingDualCut?.targetWireId);
   const dualCutTargetWire = wires.find((w) => w.id === dualCutWireId);
   const dualCutTargetOwner = players.find((p) => p.id === dualCutTargetWire?.playerId);
 
@@ -297,8 +299,7 @@ export function GameBoard({
           >
             <h2 className="mb-1 text-base font-semibold text-ink">Dual Cut</h2>
             <p className="mb-4 text-sm text-ink-muted">
-              Guess the value of {dualCutTargetOwner.name}&apos;s wire #
-              {dualCutTargetWire.rackPosition}.
+              Guess the value of {dualCutTargetOwner.name}&apos;s {wireName(dualCutTargetWire, wires)}.
             </p>
             <input
               type="text"
@@ -336,8 +337,8 @@ export function GameBoard({
               Dual Cut — Incoming Guess
             </h2>
             <p className="mb-6 text-sm text-ink-muted">
-              {pendingProposerPlayer.name} guesses your wire #
-              {pendingDualCut.targetWireRackPosition} has value{" "}
+              {pendingProposerPlayer.name} guesses your{" "}
+              {pendingCutWire ? wireName(pendingCutWire, wires) : `wire #${pendingDualCut.targetWireRackPosition}`} has value{" "}
               <span className="font-semibold text-ink">
                 {pendingDualCut.guessedValue}
               </span>
@@ -378,7 +379,7 @@ export function GameBoard({
                   onClick={() => onCompleteDualCut(w.id)}
                   className="press rounded-cab border-2 border-outline px-3 py-2 text-sm text-ink hover:border-accent hover:bg-accent/10"
                 >
-                  Wire #{w.rackPosition}
+                  {wireLabel(w, wires)}
                 </button>
               ))}
             </div>

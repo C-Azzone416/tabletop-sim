@@ -1357,8 +1357,8 @@ describe("routes", () => {
 
       // Both members of the pair reassigned to Dev, never the red wire.
       expect(mockWiresDb.updateWirePlayer).toHaveBeenCalledTimes(2);
-      expect(mockWiresDb.updateWirePlayer).toHaveBeenCalledWith("w1", "p1", expect.any(Number));
-      expect(mockWiresDb.updateWirePlayer).toHaveBeenCalledWith("w2", "p1", expect.any(Number));
+      expect(mockWiresDb.updateWirePlayer).toHaveBeenCalledWith("w1", "p1", expect.any(Number), 1);
+      expect(mockWiresDb.updateWirePlayer).toHaveBeenCalledWith("w2", "p1", expect.any(Number), 1);
 
       // Every other hidden wire cut, the pair itself never cut.
       expect(mockWiresDb.updateWireStatus).toHaveBeenCalledTimes(2);
@@ -1440,7 +1440,7 @@ describe("routes", () => {
       expect(res.json()).toMatchObject({ nearWinValue: "YELLOW", nearWinColor: "yellow" });
       expect(mockEngine.startGame).toHaveBeenCalledWith("g1", "p1", 3);
       expect(mockWiresDb.updateWirePlayer).toHaveBeenCalledTimes(1);
-      expect(mockWiresDb.updateWirePlayer).toHaveBeenCalledWith("w1", "p1", expect.any(Number));
+      expect(mockWiresDb.updateWirePlayer).toHaveBeenCalledWith("w1", "p1", expect.any(Number), 1);
       expect(mockWiresDb.updateWireStatus).toHaveBeenCalledWith("w2", "cut");
       expect(mockGamesDb.updateCurrentTurn).toHaveBeenCalledWith("g1", devPlayer.id);
     });
@@ -1514,6 +1514,21 @@ describe("routes", () => {
       return { game: activeGame, devPlayer, alicePlayer };
     }
 
+    it("Given Dev has two stands, When wires are handed over, Then they are sorted into the second stand (#554)", async () => {
+      setUpSeedMocks();
+      const dev = (id: string, value: string, rackPosition: number, stand: number) => makeWire({ id, playerId: "p1", value, rackPosition, stand });
+      const devWires = [dev("a", "2", 1, 1), dev("b", "9", 2, 1), dev("c", "3", 3, 2), dev("d", "5", 4, 2), dev("e", "6", 5, 2)];
+      const yellow = makeWire({ id: "y", playerId: "p2", value: "5.1", color: "yellow", rackPosition: 7 });
+      mockWiresDb.getWiresByGameId.mockResolvedValue([...devWires, yellow]);
+      mockWiresDb.getWiresByPlayerId.mockResolvedValue(devWires);
+
+      const res = await seedApp.inject({ method: "POST", url: "/dev/seed-solo-cut-legal", payload: { color: "yellow" } });
+
+      expect(res.statusCode).toBe(200);
+      // 3, 5, 5.1, 6: only the yellow wire and the 6 after it get new places.
+      expect(mockWiresDb.updateWirePlayer.mock.calls).toEqual([["y", "p1", 5, 2], ["e", "p1", 6, 2]]);
+    });
+
     it("reassigns every hidden copy of a non-red value's group to Dev", async () => {
       setUpSeedMocks();
 
@@ -1540,12 +1555,12 @@ describe("routes", () => {
       // Only Alice's 3 copies move — Dev's own copy is already in place, and
       // the red/other-value wires are never touched.
       expect(mockWiresDb.updateWirePlayer).toHaveBeenCalledTimes(3);
-      expect(mockWiresDb.updateWirePlayer).toHaveBeenCalledWith("w2", "p1", expect.any(Number));
-      expect(mockWiresDb.updateWirePlayer).toHaveBeenCalledWith("w3", "p1", expect.any(Number));
-      expect(mockWiresDb.updateWirePlayer).toHaveBeenCalledWith("w4", "p1", expect.any(Number));
-      expect(mockWiresDb.updateWirePlayer).not.toHaveBeenCalledWith("w1", expect.anything(), expect.anything());
-      expect(mockWiresDb.updateWirePlayer).not.toHaveBeenCalledWith("w5", expect.anything(), expect.anything());
-      expect(mockWiresDb.updateWirePlayer).not.toHaveBeenCalledWith("w6", expect.anything(), expect.anything());
+      expect(mockWiresDb.updateWirePlayer).toHaveBeenCalledWith("w2", "p1", expect.any(Number), 1);
+      expect(mockWiresDb.updateWirePlayer).toHaveBeenCalledWith("w3", "p1", expect.any(Number), 1);
+      expect(mockWiresDb.updateWirePlayer).toHaveBeenCalledWith("w4", "p1", expect.any(Number), 1);
+      expect(mockWiresDb.updateWirePlayer).not.toHaveBeenCalledWith("w1", expect.anything(), expect.anything(), expect.anything());
+      expect(mockWiresDb.updateWirePlayer).not.toHaveBeenCalledWith("w5", expect.anything(), expect.anything(), expect.anything());
+      expect(mockWiresDb.updateWirePlayer).not.toHaveBeenCalledWith("w6", expect.anything(), expect.anything(), expect.anything());
 
       // Unlike near-win, no wires are cut and the turn is left untouched —
       // this seeds a normal active game, not an immediate-win setup.
@@ -1621,9 +1636,9 @@ describe("routes", () => {
       expect(res.json()).toMatchObject({ soloCutValue: "YELLOW", soloCutColor: "yellow" });
       expect(mockEngine.startGame).toHaveBeenCalledWith("g1", "p1", 3);
       expect(mockWiresDb.updateWirePlayer).toHaveBeenCalledTimes(2);
-      expect(mockWiresDb.updateWirePlayer).toHaveBeenCalledWith("w1", "p1", expect.any(Number));
-      expect(mockWiresDb.updateWirePlayer).toHaveBeenCalledWith("w2", "p1", expect.any(Number));
-      expect(mockWiresDb.updateWirePlayer).not.toHaveBeenCalledWith("w3", expect.anything(), expect.anything());
+      expect(mockWiresDb.updateWirePlayer).toHaveBeenCalledWith("w1", "p1", expect.any(Number), 1);
+      expect(mockWiresDb.updateWirePlayer).toHaveBeenCalledWith("w2", "p1", expect.any(Number), 1);
+      expect(mockWiresDb.updateWirePlayer).not.toHaveBeenCalledWith("w3", expect.anything(), expect.anything(), expect.anything());
     });
 
     it("with color: 'yellow' and an explicit mission, uses that mission instead of the yellow default", async () => {

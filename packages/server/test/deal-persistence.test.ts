@@ -41,7 +41,7 @@ describe.skipIf(!databaseUrl)("dealing a mission in disposable Postgres", () => 
   });
 
   const savedWires = async (gameId: string) => (await client.query(
-    "SELECT id, player_id, value, color, rack_position, status FROM wires WHERE game_id = $1 ORDER BY player_id, rack_position",
+    "SELECT id, player_id, value, color, rack_position, stand, status FROM wires WHERE game_id = $1 ORDER BY player_id, rack_position",
     [gameId],
   )).rows;
 
@@ -61,7 +61,7 @@ describe.skipIf(!databaseUrl)("dealing a mission in disposable Postgres", () => 
       for (const row of await savedWires(game.id)) {
         expect(byId.get(row.id)).toEqual({
           id: row.id, gameId: game.id, playerId: row.player_id, value: row.value,
-          color: row.color, rackPosition: row.rack_position, status: "hidden",
+          color: row.color, rackPosition: row.rack_position, stand: row.stand, status: "hidden",
         });
         byId.delete(row.id);
       }
@@ -75,6 +75,47 @@ describe.skipIf(!databaseUrl)("dealing a mission in disposable Postgres", () => 
       }
     },
   );
+
+  it("Given two ready players, When a mission starts, Then each hand is saved as two separately sorted stands", async () => {
+    const engine = await import("../src/engine/game-engine.js");
+    const { game, player } = await engine.createGame("Host", "wire-game", 2);
+    const { player: guest } = await engine.joinGame(game.joinCode, "B");
+    for (const seat of [player, guest]) await engine.executePlayerReady(game.id, seat.id);
+
+    await engine.startGame(game.id, player.id, 5);
+
+    const rows = await savedWires(game.id);
+    for (const seat of [player, guest]) {
+      const hand = rows.filter((row) => row.player_id === seat.id);
+      expect(hand.map((row) => row.stand)).toEqual([...Array(13).fill(1), ...Array(12).fill(2)]);
+      for (const stand of [1, 2]) {
+        const values = hand.filter((row) => row.stand === stand).map((row) => Number(row.value));
+        expect(values).toEqual([...values].sort((a, b) => a - b));
+      }
+    }
+  });
+
+  it("Given a room dealt before stands were stored, When the migration runs, Then its wires load as one unchanged row", async () => {
+    const engine = await import("../src/engine/game-engine.js");
+    const wiresDb = await import("../src/db/wires.js");
+    const { game, player } = await engine.createGame("Host", "wire-game", 2);
+    // The table as it was before migration 021, with a hand saved in it.
+    await client.query("ALTER TABLE wires DROP COLUMN stand");
+    await client.query("DELETE FROM _migrations WHERE name = '021_wire_stand.sql'");
+    for (const [i, value] of ["1", "4", "4.1", "5"].entries()) {
+      await client.query(
+        "INSERT INTO wires (game_id, player_id, value, color, rack_position) VALUES ($1, $2, $3, $4, $5)",
+        [game.id, player.id, value, value === "4.1" ? "yellow" : "blue", i + 1],
+      );
+    }
+
+    await runMigrations(
+      { query: (text, params) => client.query(text, params) }, migrationsDir, EXPECTED_MIGRATIONS, { log: () => {} },
+    );
+
+    const wires = await wiresDb.getWiresByGameId(game.id);
+    expect(wires.map((w) => [w.value, w.rackPosition, w.stand])).toEqual([["1", 1, 1], ["4", 2, 1], ["4.1", 3, 1], ["5", 4, 1]]);
+  });
 
   it("Given a lost mission, When the next one starts, Then only the new deal is left", async () => {
     const engine = await import("../src/engine/game-engine.js");

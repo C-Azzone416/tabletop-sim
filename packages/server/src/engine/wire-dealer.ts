@@ -159,12 +159,12 @@ function shuffle<T>(items: readonly T[]): T[] {
  *             larger trays first
  *   dealing = whole trays handed to players in turn, captain first
  *
- * Trays are atomic — no player ever holds a partial one. Tray sizes may
- * differ by one wire, including at 2-4 players: missions 4-8 deal all 48
- * blue wires plus their configured colors (#554), so totals need not
- * divide by four. At 3 players the captain gets trays 0 and 3; at 2 each
- * player gets alternating trays. This balances their holdings while
- * keeping the captain's holding at least as large as anyone else's.
+ * Trays are atomic — no player ever holds a partial one — and each tray is a
+ * physical stand: two per player at 2 players, two for the captain and one
+ * each for the others at 3, one each at 4 and 5. Sizes may differ by one wire,
+ * because missions 4-8 deal all 48 blue wires plus their configured colors
+ * (#554). Handing trays out in turn keeps hands even and the captain's the
+ * largest.
  */
 export function computeTraySizes(totalWires: number, trayCount: number): number[] {
   const base = Math.floor(totalWires / trayCount);
@@ -174,29 +174,23 @@ export function computeTraySizes(totalWires: number, trayCount: number): number[
   return Array.from({ length: trayCount }, (_, i) => (i < remainder ? base + 1 : base));
 }
 
-/**
- * Per-player wire counts, index 0 = captain. See computeTraySizes' doc
- * comment above for the model this implements.
- */
-export function computeWireCounts(totalWires: number, playerCount: number): number[] {
-  const trayCount = Math.max(4, playerCount);
-  const traySizes = computeTraySizes(totalWires, trayCount);
-
-  const counts = Array<number>(playerCount).fill(0);
-  traySizes.forEach((size, i) => { counts[i % playerCount] += size; });
-  return counts;
+/** Each player's stand sizes, index 0 = captain. */
+export function computeStands(totalWires: number, playerCount: number): number[][] {
+  const stands = Array.from({ length: playerCount }, (): number[] => []);
+  computeTraySizes(totalWires, Math.max(4, playerCount))
+    .forEach((size, i) => stands[i % playerCount].push(size));
+  return stands;
 }
 
 /**
  * Deal wires to players for the given mission, using the tray model above
- * to derive per-player counts from `totalWires` and player count — no
+ * to derive each player's stands from `totalWires` and player count — no
  * per-mission table.
  *
- * Rack order is a single ascending numeric sequence across ALL colors (#190
- * Phase A) — NOT grouped by color. Yellow's .1 and red's .5 suffixes are
- * sort-position only (e.g. 3.5, 4.1, 2, 3, 4, 6 racks as 2, 3, 3.5, 4, 4.1,
- * 6); comparing `Number(value)` is exact because every value in a rack is
- * distinct — no int coercion collapses "4" and "4.1" together.
+ * Each stand is one ascending numeric sequence across ALL colors (#190 Phase
+ * A), and stands are never merged: with every blue wire in play, one sorted
+ * row would let two players work out each other's hand (#554). Yellow's .1 and
+ * red's .5 suffixes put those wires in their numerical spot (4, 4.1, 4.5, 5).
  */
 export interface DealWiresResult {
   wires: DealtWire[];
@@ -221,30 +215,20 @@ export function dealWires(playerIds: string[], captainId: string, missionNumber:
   if (!config) {
     throw new Error(`Unknown mission: ${missionNumber}. Must be 1-8.`);
   }
-  // Determine wire counts per player from the tray model (computed before
-  // the deck so #220's guarantee can size the deck to exactly this total).
-  // Captain is dealt first (counts[0]) so they receive the tray-model's
-  // remainder tray/largest tray, per computeWireCounts' doc comment.
-  const wireCounts = new Map<string, number>();
-  const others = playerIds.filter(pid => pid !== captainId);
-  const counts = computeWireCounts(config.totalWires, playerCount);
-  wireCounts.set(captainId, counts[0]);
-  others.forEach((pid, i) => wireCounts.set(pid, counts[i + 1]));
+  // The captain is dealt first, so they get the larger share of trays.
+  const seats = [captainId, ...playerIds.filter(pid => pid !== captainId)];
+  const sizes = computeStands(config.totalWires, playerCount);
 
-  const capacity = [...wireCounts.values()].reduce((sum, n) => sum + n, 0);
-  const { deck: builtDeck, candidates } = buildDeck(config, capacity);
-  const deck = shuffle(builtDeck);
-
-  // Deal from the shuffled deck — sized to exactly `capacity` (#220), so
-  // this exhausts the whole deck with nothing left undealt. Each rack is a
-  // single ascending numeric sort — no color grouping.
+  // The deck is sized to exactly the stand slots (#220), so this deals all of it.
+  const { deck, candidates } = buildDeck(config, config.totalWires);
+  const undealt = shuffle(deck);
   const wires: DealtWire[] = [];
-  let dealtCount = 0;
   for (const playerId of playerIds) {
-    const hand = deck.slice(dealtCount, dealtCount + wireCounts.get(playerId)!);
-    dealtCount += hand.length;
-    hand.sort((a, b) => Number(a.value) - Number(b.value));
-    hand.forEach((wire, index) => wires.push({ ...wire, playerId, rackPosition: index + 1 }));
+    let rackPosition = 0;
+    sizes[seats.indexOf(playerId)].forEach((size, i) => {
+      const tiles = undealt.splice(0, size).sort((a, b) => Number(a.value) - Number(b.value));
+      for (const tile of tiles) wires.push({ ...tile, playerId, rackPosition: ++rackPosition, stand: i + 1 });
+    });
   }
 
   return { wires, candidates };

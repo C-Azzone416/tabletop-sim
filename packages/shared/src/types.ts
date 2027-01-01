@@ -56,11 +56,16 @@ export interface Wire {
    */
   color: WireColor | null;
   /**
-   * 1-based position in the player's rack (wire-dealer.ts assigns
-   * index + 1, never 0). This is already the player-facing "Wire #N"
-   * number — display it as-is, do not add 1 again (#147).
+   * 1-based position across all of the player's stands, left to right
+   * (never 0). With one stand this is the player-facing "Wire #N" number, so
+   * display it as-is (#147). With two, use wireName in the client.
    */
   rackPosition: number;
+  /**
+   * #554 — 1-based stand, sorted on its own. Public, like the physical
+   * stands: everyone sees which stand a wire is on, never its hidden value.
+   */
+  stand: number;
   status: WireStatus;
 }
 
