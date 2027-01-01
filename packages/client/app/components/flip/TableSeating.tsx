@@ -13,13 +13,9 @@
  */
 
 import { Hand } from "./Hand";
-import type { FlipCardInstance } from "./engine-types";
+import type { FlipPlayerState } from "./engine-types";
 
-export interface TableSeatingPlayer {
-  readonly id: string;
-  readonly name: string;
-  readonly hand: readonly FlipCardInstance[];
-}
+type TableSeatingPlayer = Pick<FlipPlayerState, "id" | "name" | "hand">;
 
 export interface TableSeatingProps {
   players: readonly TableSeatingPlayer[];
@@ -30,6 +26,8 @@ interface SeatPosition {
   readonly gridRow: number;
   readonly gridColumn: string;
 }
+
+const LOCAL_POSITION: SeatPosition = { gridRow: 3, gridColumn: "1 / span 3" };
 
 // Row 1 = far edge, row 2 = mid edges, row 3 = local. A lone opponent spans
 // the full far edge rather than sitting alone in the center column, so a
@@ -53,6 +51,21 @@ const OPPONENT_POSITIONS: Readonly<Record<1 | 2 | 3 | 4, readonly SeatPosition[]
   ],
 };
 
+interface SeatProps {
+  player: TableSeatingPlayer;
+  label: string;
+  position: SeatPosition;
+}
+
+function Seat({ player, label, position }: SeatProps) {
+  return (
+    <div data-testid={`seat-${player.id}`} style={position} className="flex flex-col items-center gap-1">
+      <p className="text-xs font-medium text-ink-muted">{label}</p>
+      <Hand cards={player.hand} />
+    </div>
+  );
+}
+
 /** Rotates the turn-order list so `localPlayerId` is first, order otherwise unchanged. */
 function rotateToLocal<T extends { id: string }>(players: readonly T[], localPlayerId: string): T[] {
   const localIndex = players.findIndex((p) => p.id === localPlayerId);
@@ -72,30 +85,10 @@ export function TableSeating({ players, localPlayerId }: TableSeatingProps) {
     >
       {opponents.map((player, i) => {
         const position = positions[i];
-        if (!position) return null;
-        return (
-          <div
-            key={player.id}
-            data-testid={`seat-${player.id}`}
-            style={{ gridRow: position.gridRow, gridColumn: position.gridColumn }}
-            className="flex flex-col items-center gap-1"
-          >
-            <p className="text-xs font-medium text-ink-muted">{player.name}</p>
-            <Hand cards={player.hand} />
-          </div>
-        );
+        return position && <Seat key={player.id} player={player} label={player.name} position={position} />;
       })}
 
-      {local && (
-        <div
-          data-testid={`seat-${local.id}`}
-          style={{ gridRow: 3, gridColumn: "1 / span 3" }}
-          className="flex flex-col items-center gap-1"
-        >
-          <p className="text-xs font-medium text-ink-muted">You</p>
-          <Hand cards={local.hand} />
-        </div>
-      )}
+      {local && <Seat player={local} label="You" position={LOCAL_POSITION} />}
     </div>
   );
 }
