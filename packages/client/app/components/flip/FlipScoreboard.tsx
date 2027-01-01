@@ -18,7 +18,8 @@
 import type { FlipPlayerView, FlipRoundScoreView } from "@tabletop/shared";
 
 export type FlipRoundScore = FlipRoundScoreView;
-export type FlipScoreboardPlayer = Pick<FlipPlayerView, "id" | "name" | "rounds">;
+// #471 — a departed player's row stays, with its score, marked "Left".
+export type FlipScoreboardPlayer = Pick<FlipPlayerView, "id" | "name" | "rounds"> & Partial<Pick<FlipPlayerView, "status">>;
 
 interface FlipScoreboardProps {
   players: readonly FlipScoreboardPlayer[];
@@ -94,6 +95,17 @@ export function FlipScoreboard({ players }: FlipScoreboardProps) {
                 <tr key={player.id} className="border-t border-outline">
                   <th scope="row" className="px-2 py-1 text-left font-medium text-ink">
                     {player.name}
+                    {player.status === "left" && (
+                      <>
+                        {" "}
+                        <span
+                          title="Left the game — no longer playing"
+                          className="inline-block rounded-cab bg-ink/10 px-1.5 py-0.5 text-xs font-medium text-ink-muted"
+                        >
+                          Left
+                        </span>
+                      </>
+                    )}
                   </th>
 
                   {roundNumbers.map((n) => {

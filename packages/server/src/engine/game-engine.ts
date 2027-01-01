@@ -9,11 +9,12 @@ import * as tokensDb from '../db/tokens.js';
 import * as turnsDb from '../db/turns.js';
 import * as outcomesDb from '../db/outcomes.js';
 import * as candidatesDb from '../db/candidates.js';
-import { startFlipGame, leaveGame as applyFlipLeave, type FlipGameState } from '@tabletop/game-flip';
+import { startFlipGame, leaveGame as applyFlipLeave, type FlipCompletedRound, type FlipGameState } from '@tabletop/game-flip';
 import * as flipGamesDb from '../db/flip-games.js';
 import { devToolingEnabled } from '../dev-tooling.js';
 import { dealWires } from './wire-dealer.js';
 import { saveFlipTransition } from './flip-persistence.js';
+import { groupRoundsByPlayer } from '../ws/flip-view.js';
 
 async function requireGame(gameId: string): Promise<Game> {
   const game = await gamesDb.getGameById(gameId);
@@ -311,6 +312,7 @@ async function dispatchFlipMidGameLeave(
   gameId: string,
   playerId: string,
   remainingPlayerCount: number,
+  roundsBeforeLeaving: readonly FlipCompletedRound[],
 ): Promise<{ gameEnded: boolean } | { roomClosed: true; reason: string }> {
   const entry = getGameById('flip');
   const minPlayers = entry?.minPlayers ?? 3;
@@ -321,12 +323,12 @@ async function dispatchFlipMidGameLeave(
   const stored = await flipGamesDb.getFlipGameState(gameId);
   if (stored) {
     const before = stored as FlipGameState;
-    await saveFlipTransition(gameId, before, applyFlipLeave(before, playerId));
+    const after = applyFlipLeave(before, playerId);
+    await saveFlipTransition(gameId, before, {
+      ...after,
+      players: after.players.map((p) => (p.id === playerId ? { ...p, roundsBeforeLeaving } : p)),
+    });
   }
-  // #434 — the leaver's score is removed entirely, completed rounds
-  // included, regardless of whether Flip state was found above (a missing
-  // blob shouldn't leave stale score rows behind either).
-  await flipGamesDb.deleteFlipRoundScoresByPlayer(gameId, playerId);
 
   return { gameEnded: false };
 }
@@ -340,13 +342,14 @@ async function dispatchNonHostMidGameLeave(
   game: Game,
   _leftPlayer: Player,
   remainingPlayerCount: number,
+  flipRounds: readonly FlipCompletedRound[],
 ): Promise<{ gameEnded: boolean } | { roomClosed: true; reason: string }> {
   switch (game.gameType) {
     case 'wire-game':
       await endWireGameToLobby(game.id);
       return { gameEnded: true };
     case 'flip':
-      return dispatchFlipMidGameLeave(game.id, _leftPlayer.id, remainingPlayerCount);
+      return dispatchFlipMidGameLeave(game.id, _leftPlayer.id, remainingPlayerCount, flipRounds);
     case 'spades':
     default:
       return { gameEnded: false };
@@ -380,13 +383,20 @@ export const leaveGame = gameAction(async (gameId: string, playerId: string): Pr
     return { outcome: 'room_closed', reason: 'The host left. The room has been closed.' };
   }
 
+  // #471 — Caroline's ruling: a departed Flip player stays on the scoreboard,
+  // marked as left, with their score. Deleting the player below also deletes
+  // their flip_round_scores rows, so read their finished rounds first.
+  const flipRounds = game.gameType === 'flip' && game.status !== 'waiting'
+    ? groupRoundsByPlayer(await flipGamesDb.getFlipRoundScores(gameId)).get(playerId) ?? []
+    : [];
+
   await playersDb.deletePlayer(playerId);
   await playersDb.renumberSeats(gameId);
   const players = await playersDb.getPlayersByGameId(gameId);
 
   let gameEnded = false;
   if (game.status !== 'waiting') {
-    const dispatched = await dispatchNonHostMidGameLeave(game, player, players.length);
+    const dispatched = await dispatchNonHostMidGameLeave(game, player, players.length, flipRounds);
     // #434 — a below-floor Flip departure ends the room exactly like a host
     // leave: delete the row (captaincy-free, same as the host case) rather
     // than returning 'left' with gameEnded — there is no lobby left for
