@@ -45,7 +45,7 @@ describe.skipIf(!databaseUrl)("dealing a mission in disposable Postgres", () => 
     [gameId],
   )).rows;
 
-  it.each([[1, 24], [5, 32], [8, 36]])(
+  it.each([[1, 24], [4, 49], [5, 50], [8, 50]])(
     "Given four ready players, When mission %i starts, Then all %i dealt wires are saved exactly as returned",
     async (mission, total) => {
       const engine = await import("../src/engine/game-engine.js");

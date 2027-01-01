@@ -30,25 +30,27 @@ describe("PlayerRack — C6 dense private state (#244)", () => {
   // Measured in a real engine at 360px with 12 wires: without `flex-wrap` the
   // tiles shrink to 23px (the 44x44 floor, halved) rather than overflowing;
   // with it, 2 rows and tiles back at 48px. The pixel check belongs in E2E.
-  it("wraps rather than squeezing tiles below the tap-target floor", () => {
+  it.each([12, 25])("Given %i local wires, When the rack renders, Then every wire remains available in a wrapping rack", (count) => {
     resetIds();
-    const wires = Array.from({ length: 12 }, (_, i) =>
-      makeWire({ status: "hidden", value: String(i + 1) }),
+    const wires = Array.from({ length: count }, (_, i) =>
+      makeWire({ status: "hidden", value: String(i % 12 + 1), rackPosition: i + 1 }),
     );
     const { getByTestId } = render(
       <PlayerRack wires={wires} isLocal infoTokens={[]} />,
     );
     expect(getByTestId("player-rack").className).toContain("flex-wrap");
+    expect(getByTestId("player-rack").querySelectorAll("button[data-wire-position]")).toHaveLength(count);
   });
 
-  it("wraps opponent racks too — density is not a local-only concern", () => {
+  it.each([12, 25])("Given %i opponent wires, When the rack renders, Then every wire remains available in a wrapping rack", (count) => {
     resetIds();
-    const wires = Array.from({ length: 12 }, () =>
-      makeWire({ status: "hidden", value: null }),
+    const wires = Array.from({ length: count }, (_, i) =>
+      makeWire({ status: "hidden", value: null, rackPosition: i + 1 }),
     );
     const { getByTestId } = render(
       <PlayerRack wires={wires} isLocal={false} infoTokens={[]} />,
     );
     expect(getByTestId("player-rack").className).toContain("flex-wrap");
+    expect(getByTestId("player-rack").querySelectorAll("button[data-wire-position]")).toHaveLength(count);
   });
 });

@@ -25,9 +25,10 @@ export function PlayerRack({
   return (
     <div
       data-testid="player-rack"
-      // C6 "Dense private state" (DESIGN.md:44, issue #244). At max holdings —
-      // 12 wires, the 2-player captain hand — on the 360px viewport floor, a
-      // bare `flex` row does not wrap. Measured at 360px, the failure is NOT
+      // C6 "Dense private state" (DESIGN.md:44, issue #244). Holdings now reach
+      // 25 wires for a 2- or 3-player captain (#554). The original 12-wire
+      // measurement on the 360px viewport floor showed a bare `flex` row
+      // does not wrap. Measured at 360px, the failure is NOT
       // the horizontal overflow #244 predicted: wire tiles carry no `shrink-0`,
       // so flexbox silently squeezed them from 48px to **23px** instead. That
       // is the 44x44 tap-target floor breached by half, and C6 names relaxing
@@ -37,7 +38,7 @@ export function PlayerRack({
       // (Pending info-token chips do set `shrink-0`, so a rack holding those
       // overflows rather than shrinking. Same contract, two symptoms, one fix.)
       //
-      // Wrapping is C6's stated first preference and resolves both: 2 rows,
+      // Wrapping is C6's stated first preference and resolves both: more rows,
       // tiles back at their full 48px, nothing overlapping. `gap-1.5` already
       // sets row-gap as well as column-gap, so wrapped rows inherit spacing.
       className={`flex flex-wrap gap-1.5 rounded-cab border-2 p-2 transition-colors ${

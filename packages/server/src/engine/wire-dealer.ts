@@ -82,9 +82,10 @@ export function drawColorGroup(color: 'yellow' | 'red', group: ColorWireGroupInp
  * guarantee, not a maximum draw from a larger pool. Every configured
  * yellow/red tile enters play; blue is the pool that fills whatever
  * capacity is left over. This is NOT symmetric with blue on purpose —
- * blue's `values`/`copiesPerValue` describe a draw POOL (sampled down to
- * fit), while a color group's `count` describes a DEAL GUARANTEE (dealt in
- * full, always). Building the deck at exactly `capacity` means the
+ * blue's `values`/`copiesPerValue` describe a draw pool (sampled down to
+ * fit for mission 3; dealt in full for missions 1-2 and 4-8), while a color
+ * group's `count` describes a deal guarantee (dealt in full, always).
+ * Building the deck at exactly `capacity` means the
  * existing per-player dealing loop deals the whole deck with nothing left
  * over — the previous bug was a shuffled deck sized larger than capacity
  * (the full 48-tile blue pool), so leftover cards — including, by chance,
@@ -156,18 +157,14 @@ function shuffle<T>(items: readonly T[]): T[] {
  *   trays   = max(4, playerCount)
  *   sizes   = totalWires split across those trays, as evenly as possible,
  *             larger trays first
- *   dealing = whole trays handed to players, as evenly as possible,
- *             captain first
+ *   dealing = whole trays handed to players in turn, captain first
  *
- * Trays are atomic — no player ever holds a partial one — so the
- * unevenness has to live somewhere: in the DEALING at 2-4 players (four
- * equal trays, since totalWires % 4 === 0 for every mission; the captain
- * absorbs an extra whole tray when 4 doesn't divide evenly by playerCount),
- * or in the TRAY SIZES at 5 (one tray each, but the trays differ). The
- * captain (index 0, always dealt first) absorbs the excess at both levels.
- *
- * Reproduces all 24 stored 2p/3p/4p configs exactly — see
- * wire-dealer.test.ts's property test.
+ * Trays are atomic — no player ever holds a partial one. Tray sizes may
+ * differ by one wire, including at 2-4 players: missions 4-8 deal all 48
+ * blue wires plus their configured colors (#554), so totals need not
+ * divide by four. At 3 players the captain gets trays 0 and 3; at 2 each
+ * player gets alternating trays. This balances their holdings while
+ * keeping the captain's holding at least as large as anyone else's.
  */
 export function computeTraySizes(totalWires: number, trayCount: number): number[] {
   const base = Math.floor(totalWires / trayCount);
@@ -185,21 +182,8 @@ export function computeWireCounts(totalWires: number, playerCount: number): numb
   const trayCount = Math.max(4, playerCount);
   const traySizes = computeTraySizes(totalWires, trayCount);
 
-  const traysPerPlayerBase = Math.floor(trayCount / playerCount);
-  const traysPerPlayerRemainder = trayCount % playerCount;
-
-  const counts: number[] = [];
-  let trayIndex = 0;
-  for (let p = 0; p < playerCount; p++) {
-    // The captain (p === 0) is dealt first and so is first in line for the
-    // remainder tray whenever trayCount doesn't divide evenly by
-    // playerCount — this is what makes the captain absorb the extra tray
-    // at 3 players and the largest tray at 5.
-    const traysThisPlayer = traysPerPlayerBase + (p < traysPerPlayerRemainder ? 1 : 0);
-    const trays = traySizes.slice(trayIndex, trayIndex + traysThisPlayer);
-    trayIndex += traysThisPlayer;
-    counts.push(trays.reduce((sum, size) => sum + size, 0));
-  }
+  const counts = Array<number>(playerCount).fill(0);
+  traySizes.forEach((size, i) => { counts[i % playerCount] += size; });
   return counts;
 }
 
@@ -237,17 +221,6 @@ export function dealWires(playerIds: string[], captainId: string, missionNumber:
   if (!config) {
     throw new Error(`Unknown mission: ${missionNumber}. Must be 1-8.`);
   }
-  // #435 — a structural invariant the tray model depends on: 2-4 players
-  // always get four EQUAL trays (only the dealing is uneven), which only
-  // holds if every mission's deck divides evenly by four. Asserted here
-  // rather than left implicit, so a future mission config that violates it
-  // fails loudly instead of silently mis-dealing.
-  if (config.totalWires % 4 !== 0) {
-    throw new Error(
-      `Mission ${missionNumber}'s totalWires (${config.totalWires}) is not divisible by 4 — the tray model requires four equal trays at 2-4 players`
-    );
-  }
-
   // Determine wire counts per player from the tray model (computed before
   // the deck so #220's guarantee can size the deck to exactly this total).
   // Captain is dealt first (counts[0]) so they receive the tray-model's

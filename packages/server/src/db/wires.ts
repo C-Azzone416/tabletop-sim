@@ -8,7 +8,7 @@ export interface DealtWire {
   rackPosition: number;
 }
 
-// One statement for the whole deal: a mission is 16-36 wires, and a round
+// One statement for the whole deal: a mission is 16-50 wires, and a round
 // trip for each is what made starting one slow.
 export async function createWires(gameId: string, dealt: readonly DealtWire[]): Promise<Wire[]> {
   const rows = await sql`

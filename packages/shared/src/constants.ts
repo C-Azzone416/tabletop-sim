@@ -85,10 +85,8 @@ export const MISSION_2_CONFIG: MissionConfig = {
 // TODO(#216): blue set for missions 1-3 AND yellow count are not yet
 // confirmed — count:1 is a structurally-safe placeholder (yellow's real max
 // is 11 singletons total, nowhere near the old invented 12-tile group),
-// NOT a guess at the real mission composition. wiresPerPlayer/totalWires
-// are sized to this placeholder deck (16 total, same invariant every other
-// mission holds: total dealt is constant across 2p/3p/4p, just split
-// differently) and will need re-deriving in Phase D.
+// NOT a guess at the real mission composition. Keep its 16-wire sampled
+// deal pending the physical Mission card (#554).
 export const MISSION_3_CONFIG: MissionConfig = {
   wireGroups: [
     { color: 'blue', values: [1, 2, 3, 4], copiesPerValue: 4 },
@@ -101,65 +99,65 @@ export const MISSION_3_CONFIG: MissionConfig = {
 };
 
 // Mission 4: blue set CONFIRMED (rulebook: missions 4-8 use all 48 blue
-// wires). Yellow count is TODO(#216) — count:1 placeholder, not a guess.
+// wires, dealt in full per #554). Yellow count is TODO(#216) — count:1 placeholder.
 export const MISSION_4_CONFIG: MissionConfig = {
   wireGroups: [
     { color: 'blue', values: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], copiesPerValue: 4 },
     { color: 'yellow', count: 1 },
   ],
-  totalWires: 28,
+  totalWires: 49,
   // detonator[5]: TODO(#216) — provisional, extrapolated (2/3/4 follow
   // playerCount + 1), not sourced from the rulebook. See #435.
   detonator: { 2: 3, 3: 4, 4: 5, 5: 6 },
 };
 
-// Mission 5: blue set CONFIRMED (all 48). Yellow/red counts are TODO(#216).
+// Mission 5: deal all 48 blue wires (#554). Yellow/red counts are TODO(#216).
 export const MISSION_5_CONFIG: MissionConfig = {
   wireGroups: [
     { color: 'blue', values: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], copiesPerValue: 4 },
     { color: 'yellow', count: 1 },
     { color: 'red', count: 1 },
   ],
-  totalWires: 32,
+  totalWires: 50,
   // detonator[5]: TODO(#216) — provisional, extrapolated (2/3/4 follow
   // playerCount + 2), not sourced from the rulebook. See #435.
   detonator: { 2: 4, 3: 5, 4: 6, 5: 7 },
 };
 
-// Mission 6: blue set CONFIRMED (all 48). Yellow/red counts are TODO(#216).
+// Mission 6: deal all 48 blue wires (#554). Yellow/red counts are TODO(#216).
 export const MISSION_6_CONFIG: MissionConfig = {
   wireGroups: [
     { color: 'blue', values: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], copiesPerValue: 4 },
     { color: 'yellow', count: 1 },
     { color: 'red', count: 1 },
   ],
-  totalWires: 32,
+  totalWires: 50,
   // detonator[5]: TODO(#216) — provisional, extrapolated (2/3/4 follow
   // playerCount + 1), not sourced from the rulebook. See #435.
   detonator: { 2: 3, 3: 4, 4: 5, 5: 6 },
 };
 
-// Mission 7: blue set CONFIRMED (all 48). Yellow/red counts are TODO(#216).
+// Mission 7: deal all 48 blue wires (#554). Yellow/red counts are TODO(#216).
 export const MISSION_7_CONFIG: MissionConfig = {
   wireGroups: [
     { color: 'blue', values: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], copiesPerValue: 4 },
     { color: 'yellow', count: 1 },
     { color: 'red', count: 1 },
   ],
-  totalWires: 36,
+  totalWires: 50,
   // detonator[5]: TODO(#216) — provisional, extrapolated (2/3/4 follow
   // playerCount + 2), not sourced from the rulebook. See #435.
   detonator: { 2: 4, 3: 5, 4: 6, 5: 7 },
 };
 
-// Mission 8: blue set CONFIRMED (all 48). Yellow/red counts are TODO(#216).
+// Mission 8: deal all 48 blue wires (#554). Yellow/red counts are TODO(#216).
 export const MISSION_8_CONFIG: MissionConfig = {
   wireGroups: [
     { color: 'blue', values: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], copiesPerValue: 4 },
     { color: 'yellow', count: 1 },
     { color: 'red', count: 1 },
   ],
-  totalWires: 36,
+  totalWires: 50,
   // detonator[5]: TODO(#216) — provisional and LEAST CONFIDENT of all eight
   // missions. Missions 1-7 follow a clean playerCount+1/+2 pattern that this
   // one breaks entirely; the stored 2/3/4 values instead read as pairs
