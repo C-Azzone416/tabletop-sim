@@ -25,6 +25,7 @@
  * measurement. Flagged in the PR per the PM's explicit "say so rather than
  * picking a number that mostly works" instruction.
  */
+import { setTimeout as sleep } from 'timers/promises';
 
 const [serverUrl, expectedSha, apiAccessKey] = process.argv.slice(2);
 
@@ -39,10 +40,6 @@ if (!apiAccessKey) {
     'WARN: no apiAccessKey provided — a 401 from #252\'s access gate will be indistinguishable from a ' +
     'genuine "wrong commit deployed" failure this check exists to catch. See #262.'
   );
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 // Render's free/starter cold-start (~50s, see staging-smoke-check.ts) covers
@@ -61,10 +58,6 @@ function sleep(ms: number): Promise<void> {
 // the observed figure this constant should have been based on.
 const TOTAL_TIMEOUT_MS = Number(process.env.DEPLOYED_SHA_CHECK_TIMEOUT_MS ?? 10 * 60_000);
 const POLL_INTERVAL_MS = Number(process.env.DEPLOYED_SHA_CHECK_POLL_INTERVAL_MS ?? 20_000);
-
-interface VersionResponse {
-  commit: string | null;
-}
 
 async function run(): Promise<void> {
   const startTime = Date.now();
@@ -105,7 +98,7 @@ async function run(): Promise<void> {
     // draining during the swap to the new one. Keep polling rather than
     // failing — that is exactly the state this check is waiting out.
     if (res.ok) {
-      const body = (await res.json()) as VersionResponse;
+      const body = (await res.json()) as { commit: string | null };
       lastObservedCommit = body.commit;
       if (body.commit === expectedSha) {
         console.log(
