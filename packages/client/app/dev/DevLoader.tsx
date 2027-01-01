@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { signIn } from "next-auth/react";
 import { GAME_REGISTRY, type GameId } from "@tabletop/shared";
-import { SERVER_URL, apiHeaders } from "../lib/serverApi";
+import { SERVER_URL, apiHeaders, postJson } from "../lib/serverApi";
 
 interface FlipScenario {
   name: string;
@@ -18,13 +18,38 @@ interface FlipScenario {
 // branches on, not every GAME_REGISTRY entry — Spades stays off this list
 // until seedDevGame grows a branch for it, even though it's registered.
 const DEV_SEEDABLE_IDS: readonly GameId[] = ["wire-game", "flip"];
+const SEEDABLE_GAMES = GAME_REGISTRY.filter((g) => DEV_SEEDABLE_IDS.includes(g.id));
+
+interface SelectFieldProps {
+  id: string;
+  label: string;
+  value: string | number;
+  onChange: (value: string) => void;
+  options: { value: string | number; label: string; title?: string }[];
+}
+
+function SelectField({ id, label, value, onChange, options }: SelectFieldProps) {
+  return (
+    <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 8 }}>
+      <label htmlFor={id}>{label}</label>
+      <select
+        id={id}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        style={{ padding: "4px 8px" }}
+      >
+        {options.map((o) => (
+          <option key={o.value} value={o.value} title={o.title}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
 
 export function DevLoader() {
   const router = useRouter();
-  const seedableGames = useMemo(
-    () => GAME_REGISTRY.filter((g) => DEV_SEEDABLE_IDS.includes(g.id)),
-    [],
-  );
   const [gameType, setGameType] = useState<GameId>("wire-game");
   const [mission, setMission] = useState(1);
   const flipEntry = GAME_REGISTRY.find((g) => g.id === "flip")!;
@@ -64,11 +89,7 @@ export function DevLoader() {
             }
           : { mission };
 
-      const res = await fetch(`${SERVER_URL}/dev/seed`, {
-        method: "POST",
-        headers: apiHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify(body),
-      });
+      const res = await postJson("/dev/seed", body);
       if (!res.ok) throw new Error(`Seed failed: ${res.status}`);
       const { joinCode, profileId, playerName, players } = await res.json();
       await signIn("credentials", { name: playerName, redirect: false });
@@ -87,11 +108,7 @@ export function DevLoader() {
     setAdvanceResult("");
     setAdvanceError("");
     try {
-      const res = await fetch(`${SERVER_URL}/dev/advance-turn`, {
-        method: "POST",
-        headers: apiHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ joinCode: advanceJoinCode }),
-      });
+      const res = await postJson("/dev/advance-turn", { joinCode: advanceJoinCode });
       if (!res.ok) throw new Error(`Advance failed: ${res.status}`);
       const data = await res.json();
       setAdvanceResult(
@@ -113,74 +130,44 @@ export function DevLoader() {
       <section style={{ marginBottom: 32 }}>
         <h2 style={{ marginBottom: 12 }}>Seed Game</h2>
 
-        <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 8 }}>
-          <label htmlFor="game-type-select">Game:</label>
-          <select
-            id="game-type-select"
-            value={gameType}
-            onChange={(e) => setGameType(e.target.value as GameId)}
-            style={{ padding: "4px 8px" }}
-          >
-            {seedableGames.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.displayName}
-              </option>
-            ))}
-          </select>
-        </div>
+        <SelectField
+          id="game-type-select"
+          label="Game:"
+          value={gameType}
+          onChange={(value) => setGameType(value as GameId)}
+          options={SEEDABLE_GAMES.map((g) => ({ value: g.id, label: g.displayName }))}
+        />
 
         {gameType === "wire-game" ? (
-          <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 8 }}>
-            <label htmlFor="mission-select">Mission:</label>
-            <select
-              id="mission-select"
-              value={mission}
-              onChange={(e) => setMission(Number(e.target.value))}
-              style={{ padding: "4px 8px" }}
-            >
-              {[1, 2, 3, 4, 5, 6, 7, 8].map((m) => (
-                <option key={m} value={m}>
-                  Mission {m}
-                </option>
-              ))}
-            </select>
-          </div>
+          <SelectField
+            id="mission-select"
+            label="Mission:"
+            value={mission}
+            onChange={(value) => setMission(Number(value))}
+            options={[1, 2, 3, 4, 5, 6, 7, 8].map((m) => ({ value: m, label: `Mission ${m}` }))}
+          />
         ) : (
           <>
-            <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 8 }}>
-              <label htmlFor="flip-players-select">Players:</label>
-              <select
-                id="flip-players-select"
-                value={flipPlayerCount}
-                onChange={(e) => setFlipPlayerCount(Number(e.target.value))}
-                style={{ padding: "4px 8px" }}
-              >
-                {Array.from(
-                  { length: flipEntry.maxPlayers - flipEntry.minPlayers + 1 },
-                  (_, i) => flipEntry.minPlayers + i,
-                ).map((n) => (
-                  <option key={n} value={n}>
-                    {n} players
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 8 }}>
-              <label htmlFor="flip-scenario-select">Scenario:</label>
-              <select
-                id="flip-scenario-select"
-                value={flipScenario}
-                onChange={(e) => setFlipScenario(e.target.value)}
-                style={{ padding: "4px 8px" }}
-              >
-                <option value="">Random deal (no scenario)</option>
-                {flipScenarios.map((s) => (
-                  <option key={s.name} value={s.name} title={s.summary}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <SelectField
+              id="flip-players-select"
+              label="Players:"
+              value={flipPlayerCount}
+              onChange={(value) => setFlipPlayerCount(Number(value))}
+              options={Array.from(
+                { length: flipEntry.maxPlayers - flipEntry.minPlayers + 1 },
+                (_, i) => flipEntry.minPlayers + i,
+              ).map((n) => ({ value: n, label: `${n} players` }))}
+            />
+            <SelectField
+              id="flip-scenario-select"
+              label="Scenario:"
+              value={flipScenario}
+              onChange={setFlipScenario}
+              options={[
+                { value: "", label: "Random deal (no scenario)" },
+                ...flipScenarios.map((s) => ({ value: s.name, label: s.name, title: s.summary })),
+              ]}
+            />
           </>
         )}
 
