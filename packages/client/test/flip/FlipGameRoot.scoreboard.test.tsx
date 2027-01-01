@@ -23,17 +23,10 @@ const round = (roundNumber: number, score: number, busted = false) => ({
 });
 
 const alice = player({ totalScore: 42, rounds: [round(1, 30), round(2, 12)] });
-// Busted every round: a real 0, which must stay on the board.
-const bob = player({
-  id: "p2",
-  name: "Bob",
-  status: "busted",
-  rounds: [round(1, 0, true), round(2, 0, true)],
-});
-const caraBefore = player({ id: "p3", name: "Cara", totalScore: 9, rounds: [round(1, 4), round(2, 5)] });
-const caraDeparted = player({ id: "p3", name: "Cara", status: "left" });
+const bob = player({ id: "p2", name: "Bob", totalScore: 9, rounds: [round(1, 0, true), round(2, 9)] });
+const cara = player({ id: "p3", name: "Cara", totalScore: 9, rounds: [round(1, 4), round(2, 5)] });
 
-function renderRoot(phase: FlipTableView["phase"], players: FlipPlayerView[]) {
+function renderRoot(phase: FlipTableView["phase"], players: FlipPlayerView[], reconnectingIds: string[] = []) {
   const view: FlipTableView = {
     phase,
     roundNumber: 2,
@@ -58,31 +51,41 @@ function renderRoot(phase: FlipTableView["phase"], players: FlipPlayerView[]) {
       onChooseFreezeTarget={vi.fn()}
       onChooseFlip3Target={vi.fn()}
       onStartRound={vi.fn()}
+      reconnectingIds={reconnectingIds}
     />,
   );
   const rows = within(screen.getByRole("region", { name: "Scoreboard" }))
     .getAllByRole("row")
-    .map((row) => row.textContent);
+    .map((row) => [...row.children].map((cell) => cell.textContent));
   unmount();
   return rows;
 }
 
 describe.each(["awaiting-round-start", "game-over"] as const)(
-  "FlipGameRoot scoreboard after a player leaves, %s (#471)",
+  "FlipGameRoot scoreboard when a player leaves, %s (#471)",
   (phase) => {
-    it("Given three players with scores, When one leaves, Then only their row goes and the others read the same", () => {
-      const before = renderRoot(phase, [alice, bob, caraBefore]);
-      const after = renderRoot(phase, [alice, bob, caraDeparted]);
+    const before = () => renderRoot(phase, [alice, bob, cara]);
 
-      expect(before).toHaveLength(4);
-      expect(after).toEqual(before.slice(0, 3));
-      expect(after.join()).not.toContain("Cara");
+    it("Given two finished rounds, When a player leaves between rounds, Then their row is marked Left and every score stays", () => {
+      const after = renderRoot(phase, [alice, bob, { ...cara, status: "left" }]);
+
+      expect(before()[3]).toEqual(["Cara", "4", "5", "9"]);
+      expect(after).toEqual([...before().slice(0, 3), ["Cara Left", "4", "5", "9"]]);
     });
 
-    it("Given a player who busted every round, When the scoreboard shows, Then their 0 stays on it", () => {
-      const rows = renderRoot(phase, [alice, bob, caraDeparted]);
+    it("Given a second round under way, When a player leaves mid-round, Then that round is blank for them and round 1 still counts", () => {
+      const left = player({ ...cara, status: "left", totalScore: 4, rounds: [round(1, 4)] });
 
-      expect(rows).toContainEqual(expect.stringMatching(/^Bob.*0$/));
+      expect(renderRoot(phase, [alice, bob, left])[3]).toEqual(["Cara Left", "4", "–", "4"]);
+    });
+
+    it("Given a player whose connection dropped, When they come back in time, Then their row is not marked Left", () => {
+      const whileAway = renderRoot(phase, [alice, bob, cara], ["p3"]);
+      const back = renderRoot(phase, [alice, bob, cara]);
+
+      expect(whileAway).toEqual(before());
+      expect(back).toEqual(before());
+      expect(back.flat().join()).not.toContain("Left");
     });
   },
 );

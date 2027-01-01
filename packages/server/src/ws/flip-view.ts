@@ -73,7 +73,8 @@ export function toFlipTableView(
       hand: player.hand as readonly FlipCardView[],
       totalScore: player.totalScore,
       uniqueNumberCount: countUniqueNumbers(player.hand),
-      rounds: roundsByPlayer.get(player.id) ?? [],
+      // #471 — a departed player's score rows are deleted with their player row.
+      rounds: player.roundsBeforeLeaving ?? roundsByPlayer.get(player.id) ?? [],
     })),
     shoeRemaining: state.shoe.length,
     discardCount: state.discard.length,

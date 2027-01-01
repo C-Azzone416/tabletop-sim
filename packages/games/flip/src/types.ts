@@ -42,6 +42,20 @@ export interface FlipPlayerState extends FlipPlayer {
   readonly status: FlipPlayerStatus;
   readonly hand: readonly FlipCardInstance[];
   readonly totalScore: number;
+  /**
+   * #471 — the rounds a departed player finished, set by the server when they
+   * leave so the scoreboard can keep showing them. The engine never reads it.
+   */
+  readonly roundsBeforeLeaving?: readonly FlipCompletedRound[];
+}
+
+/** One finished round for one player, in the shape the scoreboard shows. */
+export interface FlipCompletedRound {
+  readonly roundNumber: number;
+  readonly score: number;
+  readonly busted: boolean;
+  readonly flip7: boolean;
+  readonly breakdown: FlipScoreBreakdown | null;
 }
 
 /**

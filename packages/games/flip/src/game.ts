@@ -205,9 +205,9 @@ export function chooseFlip3Target(
  * player entirely — no entry in that round's scores/breakdowns, their
  * totalScore never incremented again, and excluded from every win-condition
  * check (crossing 200, tie-break). Their `hand` is cleared here so a round
- * finalizing later never scores cards they can no longer act on. Removing
- * their COMPLETED-round history is the server's job (the engine has no
- * persistence) — see game-engine.ts's Flip dispatch.
+ * finalizing later never scores cards they can no longer act on. Keeping
+ * their COMPLETED-round history for the scoreboard (#471) is the server's job
+ * (the engine has no persistence) — see game-engine.ts's Flip dispatch.
  */
 export function leaveGame(
   state: FlipGameState,

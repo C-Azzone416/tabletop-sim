@@ -37,6 +37,8 @@ export interface FlipScoreboardPlayer {
   /** The name they joined the lobby with (#365). */
   name: string;
   rounds: readonly FlipRoundScore[];
+  /** #471 — departed: the row stays, with its score, marked "Left". */
+  hasLeft?: boolean;
 }
 
 interface FlipScoreboardProps {
@@ -119,6 +121,17 @@ export function FlipScoreboard({
                 <tr key={player.id} className="border-t border-outline">
                   <th scope="row" className="px-2 py-1 text-left font-medium text-ink">
                     {player.name}
+                    {player.hasLeft && (
+                      <>
+                        {" "}
+                        <span
+                          title="Left the game — no longer playing"
+                          className="inline-block rounded-cab bg-ink/10 px-1.5 py-0.5 text-xs font-medium text-ink-muted"
+                        >
+                          Left
+                        </span>
+                      </>
+                    )}
                   </th>
 
                   {roundNumbers.map((n) => {

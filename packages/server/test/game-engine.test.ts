@@ -78,7 +78,6 @@ vi.mock("../src/db/flip-games.js", () => ({
   saveFlipGameState: vi.fn(),
   recordFlipRoundScores: vi.fn(),
   getFlipRoundScores: vi.fn(),
-  deleteFlipRoundScoresByPlayer: vi.fn(),
 }));
 
 import * as gamesDb from "../src/db/games.js";
@@ -104,6 +103,7 @@ describe("game-engine", () => {
   beforeEach(() => {
     resetIds();
     vi.clearAllMocks();
+    mockFlipGamesDb.getFlipRoundScores.mockResolvedValue([]);
     // endGame (#170) fetches seated profile ids and created_via on every
     // won/lost transition; default to none / 'lobby' so existing win/loss
     // tests run unchanged.
@@ -2491,7 +2491,7 @@ describe("game-engine", () => {
     // case it behaves like a host leave instead (room deleted, no lobby left
     // to continue in).
     describe("#434 — Flip non-host mid-game leave continues the game, or ends it below the 3-player floor", () => {
-      it("continues the game with 3+ players remaining: engine state updated, score history scrubbed, room not deleted", async () => {
+      it("continues the game with 3+ players remaining: engine state updated, score history kept, room not deleted", async () => {
         const game = makeGame({ id: "g1", status: "active", captainId: "p1", gameType: "flip" });
         const leaver = makePlayer({ id: "p2", gameId: "g1", name: "Bob", seatOrder: 1 });
         // 3 remain after p2's row is deleted — at the floor, not below it.
@@ -2501,6 +2501,9 @@ describe("game-engine", () => {
           makePlayer({ id: "p4", gameId: "g1", seatOrder: 2 }),
         ];
         const storedState = { players: [{ id: "p2", status: "active" }], phase: "awaiting-round-start", dealerIndex: 0 };
+        const row = (playerId: string, score: number) =>
+          ({ gameId: "g1", roundNumber: 1, playerId, score, busted: false, flip7: false, breakdown: null });
+        mockFlipGamesDb.getFlipRoundScores.mockResolvedValueOnce([row("p1", 30), row("p2", 12)]);
 
         mockGamesDb.getGameById.mockResolvedValue(game);
         mockPlayersDb.getPlayerById.mockResolvedValue(leaver);
@@ -2521,10 +2524,13 @@ describe("game-engine", () => {
         expect((savedState as { players: { id: string; status: string }[] }).players[0]).toMatchObject({
           id: "p2",
           status: "left",
+          // #471 — only the leaver's own finished rounds go with them.
+          roundsBeforeLeaving: [{ roundNumber: 1, score: 12, busted: false, flip7: false, breakdown: null }],
         });
 
-        // The leaver's score history is scrubbed, completed rounds included.
-        expect(mockFlipGamesDb.deleteFlipRoundScoresByPlayer).toHaveBeenCalledWith("g1", "p2");
+        // Deleting the player deletes their score rows, so the read comes first.
+        expect(mockFlipGamesDb.getFlipRoundScores.mock.invocationCallOrder[0])
+          .toBeLessThan(mockPlayersDb.deletePlayer.mock.invocationCallOrder[0]!);
         expect(mockFlipGamesDb.recordFlipRoundScores).not.toHaveBeenCalled();
       });
 
@@ -2567,7 +2573,6 @@ describe("game-engine", () => {
         expect(scores.map((row) => [row.playerId, row.score, row.breakdown?.total])).toEqual([
           ["p1", 7, 7], ["p2", 8, 8], ["p3", 9, 9],
         ]);
-        expect(mockFlipGamesDb.deleteFlipRoundScoresByPlayer).toHaveBeenCalledWith("g1", "p4");
       });
 
       it("ends the game (room_closed) when the departure takes the room below the 3-player floor", async () => {
@@ -2592,7 +2597,7 @@ describe("game-engine", () => {
         expect(mockFlipGamesDb.saveFlipGameState).not.toHaveBeenCalled();
       });
 
-      it("scrubs score history even when no Flip state row is found (defensive — never leaves stale rows behind)", async () => {
+      it("still lets a player leave when no Flip state row is found", async () => {
         const game = makeGame({ id: "g1", status: "active", captainId: "p1", gameType: "flip" });
         const leaver = makePlayer({ id: "p2", gameId: "g1", seatOrder: 1 });
         const remaining = [
@@ -2610,7 +2615,6 @@ describe("game-engine", () => {
 
         expect(result).toEqual({ outcome: "left", leftPlayer: leaver, players: remaining, gameEnded: false });
         expect(mockFlipGamesDb.saveFlipGameState).not.toHaveBeenCalled();
-        expect(mockFlipGamesDb.deleteFlipRoundScoresByPlayer).toHaveBeenCalledWith("g1", "p2");
       });
 
       it("does not end the game — Flip's non-host leave is a continue, unlike Wire Game's #432 end-the-mission", async () => {
