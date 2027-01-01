@@ -18,8 +18,8 @@
 import {
   buildFlipDeck,
   buildFlipGameState,
+  cardSignature,
   flipCards,
-  type FlipCardDefinition,
   type FlipCardInstance,
   type FlipGameState,
 } from '@tabletop/game-flip';
@@ -35,12 +35,6 @@ type ScenarioBuilder = (seats: readonly FlipScenarioSeat[]) => FlipGameState;
 /** Seats beyond the ones a scenario cares about still need to exist and be sane. */
 function seatAt(seats: readonly FlipScenarioSeat[], index: number): FlipScenarioSeat {
   return seats[index % seats.length]!;
-}
-
-function signature(card: FlipCardDefinition): string {
-  if (card.kind === 'number') return `number:${card.value}`;
-  if (card.kind === 'modifier') return `modifier:${card.modifier}`;
-  return `action:${card.action}`;
 }
 
 /**
@@ -64,10 +58,10 @@ function stackedShoe(
 ): FlipCardInstance[] {
   const remaining = buildFlipDeck('rest');
   for (const card of [...top, ...placed]) {
-    const index = remaining.findIndex((candidate) => signature(candidate) === signature(card));
+    const index = remaining.findIndex((candidate) => cardSignature(candidate) === cardSignature(card));
     if (index === -1) {
       throw new Error(
-        `scenario places more "${signature(card)}" cards than the Flip deck contains`,
+        `scenario places more "${cardSignature(card)}" cards than the Flip deck contains`,
       );
     }
     remaining.splice(index, 1);
