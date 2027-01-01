@@ -417,10 +417,7 @@ async function beginMission(
   const playerIds = players.map(p => p.id);
   const { wires: dealt, candidates: dealtCandidates } = dealWires(playerIds, captainId, mission);
 
-  const wires: Wire[] = [];
-  for (const dw of dealt) {
-    wires.push(await wiresDb.createWire(gameId, dw.playerId, dw.value, dw.color, dw.rackPosition));
-  }
+  const wires = await wiresDb.createWires(gameId, dealt);
 
   // #215 groundwork — persist the partial-knowledge candidate pool (empty
   // for every mission today; no config uses N-of-M yet).

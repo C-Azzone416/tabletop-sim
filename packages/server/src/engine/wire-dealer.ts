@@ -1,15 +1,11 @@
 import { randomInt } from 'node:crypto';
 import { MISSION_CONFIGS, WIRE_MASTER_SET, getGameById, shuffleCards } from '@tabletop/shared';
 import type { MissionConfig, WireColor } from '@tabletop/shared';
+import type { DealtWire } from '../db/wires.js';
 
 interface DeckWire {
   value: string;
   color: WireColor;
-}
-
-export interface DealedWire extends DeckWire {
-  playerId: string;
-  rackPosition: number;
 }
 
 interface ColorWireGroupInput {
@@ -219,7 +215,7 @@ export function computeWireCounts(totalWires: number, playerCount: number): numb
  * distinct — no int coercion collapses "4" and "4.1" together.
  */
 export interface DealWiresResult {
-  wires: DealedWire[];
+  wires: DealtWire[];
   /** #215 groundwork — see BuildDeckResult. Empty for every mission today. */
   candidates: DeckWire[];
 }
@@ -266,7 +262,7 @@ export function dealWires(playerIds: string[], captainId: string, missionNumber:
   // Deal from the shuffled deck — sized to exactly `capacity` (#220), so
   // this exhausts the whole deck with nothing left undealt. Each rack is a
   // single ascending numeric sort — no color grouping.
-  const wires: DealedWire[] = [];
+  const wires: DealtWire[] = [];
   let dealtCount = 0;
   for (const playerId of playerIds) {
     const hand = deck.slice(dealtCount, dealtCount + wireCounts.get(playerId)!);

@@ -1,19 +1,24 @@
 import { sql } from './client.js';
 import type { Wire, WireColor, WireStatus } from '@tabletop/shared';
 
-export async function createWire(
-  gameId: string,
-  playerId: string,
-  value: string,
-  color: WireColor,
-  rackPosition: number,
-): Promise<Wire> {
+export interface DealtWire {
+  playerId: string;
+  value: string;
+  color: WireColor;
+  rackPosition: number;
+}
+
+// One statement for the whole deal: a mission is 16-36 wires, and a round
+// trip for each is what made starting one slow.
+export async function createWires(gameId: string, dealt: readonly DealtWire[]): Promise<Wire[]> {
   const rows = await sql`
     INSERT INTO wires (game_id, player_id, value, color, rack_position)
-    VALUES (${gameId}, ${playerId}, ${value}, ${color}, ${rackPosition})
+    SELECT ${gameId}::uuid, d."playerId", d.value, d.color, d."rackPosition"
+    FROM jsonb_to_recordset(${JSON.stringify(dealt)}::jsonb)
+      AS d("playerId" uuid, value text, color text, "rackPosition" integer)
     RETURNING *
   `;
-  return mapWire(rows[0]);
+  return rows.map(mapWire);
 }
 
 export async function getWiresByGameId(gameId: string): Promise<Wire[]> {

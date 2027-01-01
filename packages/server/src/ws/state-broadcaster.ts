@@ -52,8 +52,11 @@ async function broadcastFlipGameState(
   gameId: string,
   game: Game,
 ): Promise<void> {
-  const players = await playersDb.getPlayersByGameId(gameId);
-  const state = await flipGamesDb.getFlipGameState(gameId) as FlipGameState | null;
+  const [players, stored] = await Promise.all([
+    playersDb.getPlayersByGameId(gameId),
+    flipGamesDb.getFlipGameState(gameId),
+  ]);
+  const state = stored as FlipGameState | null;
   // Complete the reads before replacing the current deadline or timer.
   const scores = state ? await flipGamesDb.getFlipRoundScores(gameId) : [];
 
@@ -205,14 +208,18 @@ async function projectGameState(gameId: string, game: Game): Promise<void> {
     return;
   }
 
-  const players = await playersDb.getPlayersByGameId(gameId);
-  const wires = await wiresDb.getWiresByGameId(gameId);
-  const infoTokens = await tokensDb.getInfoTokensByGameId(gameId);
-  const validationTokens = await tokensDb.getValidationTokensByGameId(gameId);
-  // #215 groundwork — broadcast identically to every player, no redaction
-  // (a candidate has no owner to redact against). Empty for every mission
-  // today; no config uses N-of-M yet.
-  const candidates = await candidatesDb.getWireCandidatesByGameId(gameId);
+  // Independent reads, so they share one round trip's wait instead of five.
+  // The room queue keeps any other action from writing between them.
+  const [players, wires, infoTokens, validationTokens, candidates] = await Promise.all([
+    playersDb.getPlayersByGameId(gameId),
+    wiresDb.getWiresByGameId(gameId),
+    tokensDb.getInfoTokensByGameId(gameId),
+    tokensDb.getValidationTokensByGameId(gameId),
+    // #215 groundwork — broadcast identically to every player, no redaction
+    // (a candidate has no owner to redact against). Empty for every mission
+    // today; no config uses N-of-M yet.
+    candidatesDb.getWireCandidatesByGameId(gameId),
+  ]);
   // #329 (#505 QA finding) — same fix as broadcastFlipGameState above, same
   // reason: this is what a browser's second (reconnect) connection actually
   // receives.
