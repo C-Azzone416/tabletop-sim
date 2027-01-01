@@ -21,12 +21,18 @@ import type { FlipResolutionEventView, FlipTableView } from "@tabletop/shared";
 // exact shape FlipScoreboard wants (see the issue's payload spec, matched
 // field-for-field by #398's FlipPlayerView/FlipRoundScoreView). No adapter
 // beyond narrowing the array — resist the urge to reshape this again.
+//
+// #471 — a departed player's scores are deleted (#434), so their row would
+// read 0, the same as someone who busted every round. Drop the row instead,
+// as FlipTable already does with their seat.
 function toScoreboardPlayers(players: FlipTableView["players"]) {
-  return players.map((player) => ({
-    id: player.id,
-    name: player.name,
-    rounds: player.rounds,
-  }));
+  return players
+    .filter((player) => player.status !== "left")
+    .map((player) => ({
+      id: player.id,
+      name: player.name,
+      rounds: player.rounds,
+    }));
 }
 
 export interface FlipGameRootProps {
