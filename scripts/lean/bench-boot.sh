@@ -9,7 +9,7 @@
 set -eu
 root=$1; port=$2; runs=${3:-5}
 : "${DATABASE_URL:?set DATABASE_URL to a local disposable Postgres}"
-node "$(dirname "$0")/local-database.mjs"
+node "$(dirname "$0")/check-local-database.mjs"
 
 now() { python3 -c 'import time; print(time.time())'; }
 tree_mb() { # resident memory of process $1 and all its descendants
