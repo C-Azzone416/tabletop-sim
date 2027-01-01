@@ -52,19 +52,11 @@
 :root {
   color-scheme: light dark;
 
-  /* raw brand — referenced only inside this file */
+  /* raw brand — used directly only by GameRoomScene's illustration */
   --cab-red: #E43126;
-  --cab-red-lift: #FF5346;
   --cab-sky: #2BB3E8;
-  --cab-sky-lift: #4FC3F0;
   --cab-sun: #FFC53D;
   --cab-grass: #2E9E5B;
-  --cab-grass-lift: #3BBE72;
-  --cab-grape: #7B4CC4;
-  --cab-grape-lift: #A177E8;
-  --cab-navy: #10233F;
-  --cab-navy-deep: #0E1B2E;
-  --cab-paper: #FBF7EF;
 
   /* semantic — LIGHT (native scheme) */
   --surface: #FBF7EF;
@@ -179,7 +171,6 @@
   --scene-string-wire: #3A2F27;
   --scene-card-face: #FFFFFF;
   --scene-die-pip: #333333;
-  --scene-die-edge: #CCCCCC;
   --scene-die-accent-bg: #FFE1DC;
   --scene-die-accent-pip: #C0392B;
   --scene-meeple-red-light: #FF7A6E;
