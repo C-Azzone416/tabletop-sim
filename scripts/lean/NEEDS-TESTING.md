@@ -27,3 +27,6 @@ Database steps need a local, disposable Postgres on a port other than 5432, call
 ## Known small differences
 
 - The developer panel's buttons now use the same server address as the rest of the client. This only differs when `NEXT_PUBLIC_SERVER_URL` is set to an empty string.
+- The developer seed replies list the same values in a different order, and seeded info tokens are saved in a different order. Players cannot see either.
+- A developer route sent a join code as a number now replies with it as text.
+- Dealing wires with a captain who is not in the game still fails, now with a clear message. Nothing in the game can reach this.

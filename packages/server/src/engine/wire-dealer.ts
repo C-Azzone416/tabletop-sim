@@ -233,6 +233,9 @@ export function dealWires(playerIds: string[], captainId: string, missionNumber:
   if (playerCount < 1 || playerCount > maxPlayers) {
     throw new Error(`Invalid player count: ${playerCount}. Must be 1-${maxPlayers}.`);
   }
+  // Without this, an unseated captain would take the first tray and the
+  // deal would come back short, with no error.
+  if (!playerIds.includes(captainId)) throw new Error('The captain must be one of the players');
 
   const config = MISSION_CONFIGS[missionNumber];
   if (!config) {
