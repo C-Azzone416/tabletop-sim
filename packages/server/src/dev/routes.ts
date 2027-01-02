@@ -378,13 +378,18 @@ export function registerDevRoutes(app: FastifyInstance) {
     return { color: 'blue', value: lowest.value!, wires: blueWires.filter(w => w.value === lowest.value) };
   };
 
-  // Hands wires to the Dev player, after the ones already on their rack.
+  // Hands wires to the Dev player, sorted into their last stand.
   const moveToDevRack = async (wires: Wire[], devPlayerId: string) => {
+    const moved = new Set(wires.map(w => w.id));
     const devWires = await wiresDb.getWiresByPlayerId(devPlayerId);
-    let nextRackPosition = Math.max(0, ...devWires.map(w => w.rackPosition)) + 1;
-    for (const wire of wires) {
-      await wiresDb.updateWirePlayer(wire.id, devPlayerId, nextRackPosition);
-      nextRackPosition += 1;
+    const stand = Math.max(1, ...devWires.map(w => w.stand));
+    const onStand = devWires.filter(w => w.stand === stand);
+    const first = onStand.length > 0 ? Math.min(...onStand.map(w => w.rackPosition)) : 1;
+    const tiles = [...onStand.filter(w => !moved.has(w.id)), ...wires]
+      .sort((a, b) => Number(a.value) - Number(b.value));
+    for (const [i, tile] of tiles.entries()) {
+      if (!moved.has(tile.id) && tile.rackPosition === first + i) continue;
+      await wiresDb.updateWirePlayer(tile.id, devPlayerId, first + i, stand);
     }
   };
 

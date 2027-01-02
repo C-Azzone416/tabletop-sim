@@ -1,6 +1,15 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { buildFlipGameState, flipCards } from "@tabletop/game-flip";
 import { makeGame, makePlayer, makeWire, makeTurn, resetIds } from "./fixtures.js";
+import { dealWires } from "../src/engine/wire-dealer.js";
+import { broadcastGameState } from "../src/ws/state-broadcaster.js";
+
+vi.mock("../src/ws/message-handler.js", () => ({ FLIP_TURN_TIMEOUT_MS: 45_000, FLIP_DEV_TURN_TIMEOUT_MS: 600_000 }));
+vi.mock("../src/ws/connection-manager.js", () => ({
+  getGameSockets: vi.fn(() => new Map()),
+  sendToPlayer: vi.fn(),
+  getLobbyConfig: vi.fn(() => null),
+}));
 
 // Mock all DB modules
 vi.mock("../src/db/client.js", () => ({ gameAction: (fn: unknown) => fn }));
@@ -89,6 +98,7 @@ import * as turnsDb from "../src/db/turns.js";
 import * as candidatesDb from "../src/db/candidates.js";
 import * as outcomesDb from "../src/db/outcomes.js";
 import * as engine from "../src/engine/game-engine.js";
+import * as connections from "../src/ws/connection-manager.js";
 
 const mockGamesDb = vi.mocked(gamesDb);
 const mockPlayersDb = vi.mocked(playersDb);
@@ -114,6 +124,142 @@ describe("game-engine", () => {
     // unlocked) run unchanged unless a test opts in below.
     mockPlayersDb.getPlayerProfileId.mockResolvedValue(null);
     delete process.env.ENABLE_DEV_SEED;
+  });
+
+  describe("full deals and saved rooms (#554)", () => {
+    afterEach(() => vi.resetAllMocks());
+    // Stateful mocked persistence: actions and reconnect projections read the
+    // same rows, including the status writes made by each preceding action.
+    function storedRoom(wires: ReturnType<typeof makeWire>[], mission: number) {
+      let game = makeGame({ id: "g1", mission, status: "active", captainId: "p1", currentTurnPlayerId: "p1" });
+      const players = ["p1", "p2", "p3"].map((id, seatOrder) => makePlayer({ id, gameId: "g1", seatOrder }));
+      mockGamesDb.getGameById.mockImplementation(async () => game);
+      mockPlayersDb.getPlayersByGameId.mockResolvedValue(players);
+      mockWiresDb.getWiresByGameId.mockImplementation(async () => wires);
+      mockWiresDb.getWireById.mockImplementation(async id => wires.find(w => w.id === id) ?? null);
+      mockWiresDb.getWiresByValueAndGame.mockImplementation(async (_gameId, value) => wires.filter(w => w.value === value));
+      mockWiresDb.getWiresByColorAndGame.mockImplementation(async (_gameId, color) => wires.filter(w => w.color === color));
+      mockWiresDb.getWiresByValueColorAndGame.mockImplementation(async (_gameId, value, color) => wires.filter(w => w.value === value && w.color === color));
+      mockWiresDb.updateWireStatus.mockImplementation(async (id, status) => {
+        const wire = wires.find(w => w.id === id)!;
+        wire.status = status;
+        return wire;
+      });
+      mockGamesDb.updateGameStatus.mockImplementation(async (_gameId, status) => (game = { ...game, status }));
+      mockGamesDb.updateCurrentTurn.mockImplementation(async (_gameId, currentTurnPlayerId) => (game = { ...game, currentTurnPlayerId }));
+      mockGamesDb.clearPendingDualCut.mockImplementation(async () => (game = {
+        ...game, pendingDualCutWireId: null, pendingDualCutProposerId: null, pendingDualCutGuessedValue: null,
+      }));
+      mockTurnsDb.createTurn.mockImplementation(async () => makeTurn({ gameId: "g1" }));
+      return { game: () => game, setGame: (next: typeof game) => { game = next; } };
+    }
+
+    function oldRoom() {
+      // A valid old 28-wire M4 draw: 27 blue, including short groups of
+      // 1/2/3 copies, and one yellow. Keep each historical rack at 14/7/7.
+      const values = ["1", "2", "2", "3", "3", "3", ...[4, 5, 6, 7, 8].flatMap(v => Array(4).fill(String(v))), "9"];
+      const wires = values.map((value, i) => makeWire({
+        gameId: "g1", value, playerId: i < 14 ? "p1" : i < 21 ? "p2" : "p3",
+        rackPosition: i < 14 ? i + 1 : i < 21 ? i - 13 : i - 20,
+        status: i < 6 ? "hidden" : "cut",
+      }));
+      wires.push(makeWire({ gameId: "g1", value: "5.1", color: "yellow", playerId: "p1", rackPosition: 14, status: "hidden" }));
+      // Move the last blue in p1's rack to p3 so the saved totals remain 14/7/7.
+      for (const wire of wires.filter(w => w.playerId === "p3")) wire.rackPosition++;
+      wires[13].playerId = "p3";
+      wires[13].rackPosition = 1;
+      return { wires, ...storedRoom(wires, 4) };
+    }
+
+    it.each([4, 5, 6, 7, 8].flatMap(mission => [0, 1].map(remaining => ({ mission, remaining }))))(
+      "Given a mission $mission full deal, When a dual cut leaves $remaining blue copies uncut, Then validation requires all four",
+      async ({ mission, remaining }) => {
+        const wires = dealWires(["p1", "p2", "p3"], "p1", mission).wires.map(w => makeWire({ ...w, gameId: "g1", status: "cut" }));
+        const group = wires.filter(w => w.color === "blue" && w.value === "7");
+        expect(group).toHaveLength(4);
+        const room = storedRoom(wires, mission);
+        Object.assign(group[0], { playerId: "p1", status: "hidden" });
+        Object.assign(group[1], { playerId: "p2", status: "revealed" });
+        if (remaining) Object.assign(group[2], { playerId: "p3", status: "hidden" });
+        room.setGame({ ...room.game(), pendingDualCutProposerId: "p1", pendingDualCutWireId: group[1].id, pendingDualCutGuessedValue: "7" });
+
+        const result = await engine.executeCompleteDualCut("g1", "p1", group[0].id);
+
+        expect(result.updatedWires).toHaveLength(2);
+        expect(group.filter(w => w.status !== "cut")).toHaveLength(remaining);
+        if (remaining) expect(mockTokensDb.createValidationToken).not.toHaveBeenCalled();
+        else expect(mockTokensDb.createValidationToken).toHaveBeenCalledWith("g1", "7", "blue");
+      }
+    );
+
+    async function winOldRoom() {
+      const room = oldRoom();
+      for (const value of ["1", "2", "3", "YELLOW"]) await engine.executeSoloCut("g1", "p1", value);
+      expect(room.game().status).toBe("won");
+      return room;
+    }
+
+    it("Given a saved 28-wire mission 4 room, When players reconnect and finish cutting, Then the board loads unchanged, short numbers stay unvalidated and the mission is won", async () => {
+      const room = oldRoom();
+      const saved = room.wires.map(w => ({ ...w }));
+      vi.mocked(connections.getGameSockets).mockReturnValue(new Map(["p1", "p2", "p3"].map(id => [id, {} as never])));
+      mockTokensDb.getInfoTokensByGameId.mockResolvedValue([]);
+      mockTokensDb.getValidationTokensByGameId.mockResolvedValue([]);
+      mockCandidatesDb.getWireCandidatesByGameId.mockResolvedValue([]);
+
+      await broadcastGameState("g1", room.game());
+
+      expect(connections.sendToPlayer).toHaveBeenCalledTimes(3);
+      for (const [gameId, playerId, message] of vi.mocked(connections.sendToPlayer).mock.calls) {
+        expect(gameId).toBe("g1");
+        expect(message.type).toBe("game_state");
+        if (message.type !== "game_state" || !("wires" in message)) throw new Error("Expected reconnect board");
+        expect(message.wires).toHaveLength(28);
+        expect(message.wires.map(w => w.id)).toEqual(saved.map(w => w.id));
+        expect(message.wires.filter(w => w.playerId === playerId)).toEqual(saved.filter(w => w.playerId === playerId));
+      }
+      expect(room.wires).toEqual(saved);
+      for (const value of ["1", "2", "3", "YELLOW"]) {
+        const result = await engine.executeSoloCut("g1", "p1", value);
+        expect(result.updatedWires.length).toBeGreaterThan(0);
+      }
+      expect(room.game().status).toBe("won");
+      expect(room.wires).toHaveLength(28);
+      expect(room.wires.every(w => w.status === "cut")).toBe(true);
+      expect(mockWiresDb.createWires).not.toHaveBeenCalled();
+      expect(mockWiresDb.deleteByGameId).not.toHaveBeenCalled();
+      expect(mockTokensDb.createValidationToken.mock.calls).toEqual([["g1", "5.1", "yellow"]]);
+    });
+
+    it("Given a won saved 28-wire mission 4 room, When the captain starts the next mission, Then a fresh full deal replaces it", async () => {
+      const room = await winOldRoom();
+      const oldIds = new Set(room.wires.map(w => w.id));
+      mockGamesDb.updateMission.mockImplementation(async (_gameId, mission) => {
+        room.setGame({ ...room.game(), mission });
+        return room.game();
+      });
+      mockGamesDb.updateDetonatorMax.mockImplementation(async (_gameId, detonatorMax) => {
+        room.setGame({ ...room.game(), detonatorMax });
+        return room.game();
+      });
+      mockWiresDb.deleteByGameId.mockImplementation(async () => { room.wires.length = 0; });
+      mockWiresDb.createWires.mockImplementation(async (_gameId, dealt) => {
+        room.wires.push(...dealt.map(w => makeWire({ ...w, gameId: "g1" })));
+        return room.wires;
+      });
+
+      const result = await engine.executeNextMission("g1", "p1", 5);
+
+      expect(result.game.mission).toBe(5);
+      expect(result.game.status).toBe("setup");
+      expect(mockWiresDb.deleteByGameId).toHaveBeenCalledWith("g1");
+      expect(mockWiresDb.createWires).toHaveBeenCalledTimes(1);
+      expect(result.wires).toHaveLength(50);
+      expect(result.wires.some(w => oldIds.has(w.id))).toBe(false);
+      for (let value = 1; value <= 12; value++) expect(result.wires.filter(w => w.color === "blue" && w.value === String(value))).toHaveLength(4);
+      expect(result.wires.filter(w => w.color === "yellow")).toHaveLength(1);
+      expect(result.wires.filter(w => w.color === "red")).toHaveLength(1);
+    });
   });
 
   describe("createGame", () => {

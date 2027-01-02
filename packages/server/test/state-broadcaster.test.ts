@@ -105,6 +105,11 @@ describe("state-broadcaster", () => {
       expect(view[2].color).toBeNull(); // other's hidden yellow — fully redacted
     });
 
+    it("Given an opponent's hidden wire on a second stand, When a player's view is built, Then only its place is shown (#554)", () => {
+      const hidden = makeWire({ id: "w1", playerId: "p2", value: "4.1", color: "yellow", status: "hidden", stand: 2, rackPosition: 14 });
+      expect(buildPlayerView([hidden], "p1")).toEqual([{ ...hidden, value: null, color: null }]);
+    });
+
     it("keeps color on other players' cut and revealed wires (public once resolved)", () => {
       const wires = [
         makeWire({ id: "w1", playerId: "p2", value: "3", color: "blue", status: "cut" }),

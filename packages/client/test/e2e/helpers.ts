@@ -67,11 +67,11 @@ export interface SoloCutLegalSeedResult extends SeedResult {
  */
 export async function seedGame(
   mission = 1,
-  options: { fastForward?: boolean } = {},
+  options: { fastForward?: boolean; players?: number } = {},
 ): Promise<SeedResult> {
-  const { fastForward = true } = options;
+  const { fastForward = true, players } = options;
   const ctx = await request.newContext({ baseURL: API_URL });
-  const res = await ctx.post("/dev/seed", { data: { mission } });
+  const res = await ctx.post("/dev/seed", { data: { mission, players } });
   if (!res.ok()) throw new Error(`Seed failed: ${res.status()}`);
   const result: SeedResult = await res.json();
 

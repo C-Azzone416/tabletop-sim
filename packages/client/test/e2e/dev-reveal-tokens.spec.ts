@@ -103,6 +103,8 @@ test("Reveal All Tokens round-trips decimal yellow/red values without truncation
     await page.getByText("Reveal All Tokens").click();
 
     const wireButtons = page.locator('button[data-wire-position]');
+    // #554: this round-trip must cover the full deal, not a sampled blue pool.
+    await expect(wireButtons).toHaveCount(50);
     const wireCount = await wireButtons.count();
     await expect(page.locator('[data-testid="wire-info-token"]')).toHaveCount(
       wireCount,
@@ -122,6 +124,9 @@ test("Reveal All Tokens round-trips decimal yellow/red values without truncation
     const redDecimals = values.filter((v) => /^\d+\.5$/.test(v));
     expect(yellowDecimals, `all wire values: ${values.join(", ")}`).toHaveLength(1);
     expect(redDecimals, `all wire values: ${values.join(", ")}`).toHaveLength(1);
+    for (let value = 1; value <= 12; value++) {
+      expect(values.filter(v => v === String(value)), `blue ${value}`).toHaveLength(4);
+    }
   } finally {
     await cleanupGame(seed.joinCode);
   }

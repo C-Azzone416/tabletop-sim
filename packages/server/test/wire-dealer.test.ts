@@ -1,9 +1,147 @@
 import { describe, it, expect } from "vitest";
-import { dealWires, drawColorGroup, buildDeck, computeWireCounts, computeTraySizes } from "../src/engine/wire-dealer.js";
+import { dealWires, drawColorGroup, buildDeck, computeStands, computeTraySizes } from "../src/engine/wire-dealer.js";
 import { MISSION_CONFIGS } from "@tabletop/shared";
 import type { MissionConfig } from "@tabletop/shared";
 
+/** Each player's whole hand, index 0 = captain. */
+const computeWireCounts = (totalWires: number, playerCount: number) =>
+  computeStands(totalWires, playerCount).map((sizes) => sizes.reduce((sum, size) => sum + size, 0));
+
 describe("wire-dealer", () => {
+  describe("full blue deals (#554)", () => {
+    const cases = [4, 5, 6, 7, 8].flatMap(mission =>
+      [2, 3, 4, 5].map(playerCount => ({ mission, playerCount }))
+    );
+    const expectedCounts: Record<number, Record<number, number[]>> = {
+      49: { 2: [25, 24], 3: [25, 12, 12], 4: [13, 12, 12, 12], 5: [10, 10, 10, 10, 9] },
+      50: { 2: [25, 25], 3: [25, 13, 12], 4: [13, 13, 12, 12], 5: [10, 10, 10, 10, 10] },
+    };
+
+    it.each(cases)("Given mission $mission and $playerCount players, When dealt, Then all 48 blue wires and only configured colors are present", ({ mission, playerCount }) => {
+      const players = Array.from({ length: playerCount }, (_, i) => `p${i}`);
+      const { wires, candidates } = dealWires(players, players[1], mission);
+      for (let value = 1; value <= 12; value++) {
+        expect(wires.filter(w => w.color === "blue" && w.value === String(value))).toHaveLength(4);
+      }
+      expect(wires.filter(w => w.color === "blue")).toHaveLength(48);
+      for (const color of ["yellow", "red"] as const) {
+        const group = MISSION_CONFIGS[mission].wireGroups.find(g => g.color === color);
+        const colored = wires.filter(w => w.color === color);
+        expect(colored).toHaveLength(group && group.color !== "blue" ? group.count : 0);
+        expect(new Set(colored.map(w => w.value)).size).toBe(colored.length);
+        for (const wire of colored) expect(wire.value).toMatch(color === "yellow" ? /^(?:[1-9]|1[01])\.1$/ : /^(?:[1-9]|1[01])\.5$/);
+      }
+      expect(wires).toHaveLength(mission === 4 ? 49 : 50);
+      expect(candidates).toEqual([]);
+    });
+
+    it.each(cases)("Given mission $mission and $playerCount players, When dealt, Then whole balanced trays give the captain the expected largest holding", ({ mission, playerCount }) => {
+      const total = mission === 4 ? 49 : 50;
+      const trays = computeTraySizes(total, Math.max(4, playerCount));
+      expect(Math.max(...trays) - Math.min(...trays)).toBeLessThanOrEqual(1);
+      expect(trays.every(Number.isInteger)).toBe(true);
+      expect(trays.reduce((a, b) => a + b, 0)).toBe(total);
+      const counts = computeWireCounts(total, playerCount);
+      expect(counts).toEqual(expectedCounts[total][playerCount]);
+      expect(counts[0]).toBe(Math.max(...counts));
+      if (playerCount === 3) expect(counts[0]).toBe(trays[0] + trays[3]);
+      // Captain is deliberately not first in the input array.
+      const players = Array.from({ length: playerCount }, (_, i) => `p${i}`);
+      const captain = players[1];
+      const { wires } = dealWires(players, captain, mission);
+      const order = [captain, ...players.filter(p => p !== captain)];
+      expect(order.map(p => wires.filter(w => w.playerId === p).length)).toEqual(counts);
+      for (const player of players) {
+        const hand = wires.filter(w => w.playerId === player);
+        expect(hand.map(w => w.rackPosition)).toEqual(Array.from({ length: hand.length }, (_, i) => i + 1));
+      }
+    });
+
+    it.each([1, 2, 3].flatMap(mission => [2, 3, 4, 5].map(playerCount => ({ mission, playerCount }))))(
+      "Given mission $mission and $playerCount players, When dealt, Then the previous wire counts are preserved",
+      ({ mission, playerCount }) => {
+        const players = Array.from({ length: playerCount }, (_, i) => `p${i}`);
+        const { wires } = dealWires(players, players[0], mission);
+        const counts: Record<number, number[]> = mission === 3
+          ? { 2: [8, 8], 3: [8, 4, 4], 4: [4, 4, 4, 4], 5: [4, 3, 3, 3, 3] }
+          : { 2: [12, 12], 3: [12, 6, 6], 4: [6, 6, 6, 6], 5: [5, 5, 5, 5, 4] };
+        expect(players.map(p => wires.filter(w => w.playerId === p).length)).toEqual(counts[playerCount]);
+        expect(wires.filter(w => w.color === "blue")).toHaveLength(mission === 3 ? 15 : 24);
+        expect(wires.filter(w => w.color === "yellow")).toHaveLength(mission === 3 ? 1 : 0);
+        expect(wires.filter(w => w.color === "red")).toHaveLength(0);
+      }
+    );
+  });
+
+  describe("separate stands (#554)", () => {
+    const deals = [1, 2, 3, 4, 5, 6, 7, 8].flatMap(mission => [2, 3, 4, 5].map(playerCount => ({ mission, playerCount })));
+    const deal = (mission: number, playerCount: number) => {
+      const players = Array.from({ length: playerCount }, (_, i) => `p${i}`);
+      const captain = players[1]; // deliberately not first
+      const { wires } = dealWires(players, captain, mission);
+      const standsOf = (player: string) => {
+        const hand = wires.filter(w => w.playerId === player);
+        return [...new Set(hand.map(w => w.stand))].map(stand => hand.filter(w => w.stand === stand));
+      };
+      return { players, captain, wires, standsOf };
+    };
+
+    it.each([
+      [24, 2, [[6, 6], [6, 6]]], [24, 3, [[6, 6], [6], [6]]],
+      [16, 2, [[4, 4], [4, 4]]], [16, 3, [[4, 4], [4], [4]]],
+      [49, 2, [[13, 12], [12, 12]]], [49, 3, [[13, 12], [12], [12]]], [49, 4, [[13], [12], [12], [12]]],
+      [50, 2, [[13, 12], [13, 12]]], [50, 3, [[13, 12], [13], [12]]], [50, 4, [[13], [13], [12], [12]]],
+      [50, 5, [[10], [10], [10], [10], [10]]],
+    ])("Given %i wires and %i players, When split into stands, Then the sizes are as even as possible, captain first", (total, playerCount, expected) => {
+      expect(computeStands(total, playerCount)).toEqual(expected);
+    });
+
+    it.each(deals)("Given mission $mission and $playerCount players, When dealt, Then each stand is sorted on its own, low to high", ({ mission, playerCount }) => {
+      const { players, captain, standsOf } = deal(mission, playerCount);
+      for (const player of players) {
+        const stands = standsOf(player);
+        const two = playerCount === 2 || (playerCount === 3 && player === captain);
+        expect(stands).toHaveLength(two ? 2 : 1);
+        expect(stands.map(s => s[0].stand)).toEqual(two ? [1, 2] : [1]);
+        for (const stand of stands) {
+          const values = stand.map(w => Number(w.value));
+          expect(values).toEqual([...values].sort((a, b) => a - b));
+        }
+        // Positions count on from one stand to the next, so each is unique.
+        expect(stands.flat().map(w => w.rackPosition)).toEqual(stands.flat().map((_, i) => i + 1));
+      }
+    });
+
+    it("Given two players on any mission, When dealt many times, Then the two stands are not one sorted row cut in half", () => {
+      for (let mission = 1; mission <= 8; mission++) {
+        const overlapping = Array.from({ length: 30 }, () => deal(mission, 2).standsOf("p0"))
+          .filter(([one, two]) => Number(two[0].value) < Number(one.at(-1)!.value));
+        expect(overlapping.length, `mission ${mission}`).toBeGreaterThan(0);
+      }
+    });
+
+    it.each(deals.filter(d => d.mission >= 3))(
+      "Given mission $mission and $playerCount players, When dealt, Then yellow and red sit in their numerical spot on their stand",
+      ({ mission, playerCount }) => {
+        for (let i = 0; i < 20; i++) {
+          const { players, standsOf, wires } = deal(mission, playerCount);
+          const colored = wires.filter(w => w.color !== "blue");
+          expect(colored.length).toBe(mission <= 4 ? 1 : 2);
+          for (const stand of players.flatMap(standsOf)) {
+            for (const [at, wire] of stand.entries()) {
+              if (wire.color === "blue") continue;
+              // Yellow 4.1 and red 4.5 go after every blue 4 and before every blue 5.
+              const number = Math.floor(Number(wire.value));
+              const blue = (part: typeof stand) => part.filter(w => w.color === "blue").map(w => Number(w.value));
+              expect(blue(stand.slice(0, at)).every(v => v <= number)).toBe(true);
+              expect(blue(stand.slice(at + 1)).every(v => v > number)).toBe(true);
+            }
+          }
+        }
+      },
+    );
+  });
+
   describe("dealWires — Mission 1 (default)", () => {
     it("deals 24 wires total for 2 players (12 each)", () => {
       const { wires } = dealWires(["p1", "p2"], "p1");
@@ -61,9 +199,10 @@ describe("wire-dealer", () => {
       expect(positions).toEqual(Array.from({ length: 12 }, (_, i) => i + 1));
     });
 
-    it("sorts wires by value within each player rack", () => {
+    it.each([1, 2])("sorts wires by value on stand %i of a player's two", (stand) => {
       const { wires } = dealWires(["p1", "p2"], "p1");
-      const p1Wires = wires.filter((w) => w.playerId === "p1");
+      const p1Wires = wires.filter((w) => w.playerId === "p1" && w.stand === stand);
+      expect(p1Wires).toHaveLength(6);
       for (let i = 1; i < p1Wires.length; i++) {
         expect(Number(p1Wires[i].value)).toBeGreaterThanOrEqual(
           Number(p1Wires[i - 1].value)
@@ -143,9 +282,10 @@ describe("wire-dealer", () => {
       }
     });
 
-    it("racks a mixed-color hand as a single ascending numeric sequence (no color grouping)", () => {
+    it.each([1, 2])("racks stand %i of a mixed-color hand as a single ascending numeric sequence (no color grouping)", (stand) => {
       const { wires } = dealWires(["p1", "p2"], "p1", 3);
-      const p1Wires = wires.filter((w) => w.playerId === "p1");
+      const p1Wires = wires.filter((w) => w.playerId === "p1" && w.stand === stand);
+      expect(p1Wires).toHaveLength(4);
       const values = p1Wires.map((w) => Number(w.value));
       const sorted = [...values].sort((a, b) => a - b);
       expect(values).toEqual(sorted);
@@ -155,7 +295,7 @@ describe("wire-dealer", () => {
   describe("dealWires — Mission 5 (blue + yellow + red placeholders)", () => {
     it("deals the configured total for 2 players", () => {
       const { wires } = dealWires(["p1", "p2"], "p1", 5);
-      expect(wires).toHaveLength(32); // 16 + 16, per the tray model (totalWires=32)
+      expect(wires).toHaveLength(50); // all 48 blue + yellow + red
     });
 
     it("red wire values carry the .5 decimal sort suffix", () => {
@@ -176,13 +316,13 @@ describe("wire-dealer", () => {
     });
   });
 
-  describe("dealWires — Mission 8 (36 wires, hardest)", () => {
+  describe("dealWires — Mission 8 (50 wires, hardest)", () => {
     it("deals the configured total for 2 players", () => {
       const { wires } = dealWires(["p1", "p2"], "p1", 8);
-      expect(wires).toHaveLength(36); // 18 + 18, per the tray model (totalWires=36)
+      expect(wires).toHaveLength(50); // all 48 blue + yellow + red
     });
 
-    it("uses the full confirmed 48-tile blue set (values 1-12, 4 copies each) as the draw pool", () => {
+    it("deals the full confirmed 48-tile blue set (values 1-12, 4 copies each)", () => {
       const { wires } = dealWires(["p1", "p2"], "p1", 8);
       const blueValues = wires.filter((w) => w.color === "blue").map((w) => Number(w.value));
       for (const v of blueValues) {
@@ -196,10 +336,11 @@ describe("wire-dealer", () => {
     // correctness never depends on which colors happen to land together)
     // and separately confirms all three colors actually appear across the
     // deal, so this isn't vacuously true on an all-blue hand.
-    it("racks a full yellow+red+blue mix as a single ascending numeric sequence, no color grouping", () => {
+    it("racks each stand of a full yellow+red+blue mix as a single ascending numeric sequence, no color grouping", () => {
       const { wires } = dealWires(["p1", "p2"], "p1", 8);
-      for (const pid of ["p1", "p2"]) {
-        const hand = wires.filter((w) => w.playerId === pid);
+      for (const [pid, stand] of [["p1", 1], ["p1", 2], ["p2", 1], ["p2", 2]] as const) {
+        const hand = wires.filter((w) => w.playerId === pid && w.stand === stand);
+        expect(hand).toHaveLength(stand === 1 ? 13 : 12);
         const values = hand.map((w) => Number(w.value));
         const sorted = [...values].sort((a, b) => a - b);
         expect(values).toEqual(sorted);
@@ -352,15 +493,13 @@ describe("wire-dealer", () => {
     it("the total dealt always exactly matches the tray-model capacity — no leftover, nothing undealt", () => {
       for (let i = 0; i < ITERATIONS; i++) {
         const { wires } = dealWires(["p1", "p2"], "p1", 5);
-        expect(wires, `iteration ${i}`).toHaveLength(32);
+        expect(wires, `iteration ${i}`).toHaveLength(50);
       }
     });
   });
 
-  // #435 — the tray model replacing the eight per-mission wiresPerPlayer
-  // tables. This is the regression gate for the refactor: it must reproduce
-  // every stored 2p/3p/4p config exactly, since this is a refactor of
-  // existing behaviour, not a change to it.
+  // Keep #435's historical equal-tray allocations as regression cases;
+  // #554 adds the full 49/50-wire deals above.
   describe("computeWireCounts / computeTraySizes — the tray model (#435)", () => {
     // The 24 stored 2p/3p/4p configs this refactor must reproduce exactly,
     // keyed by totalWires (several missions share a totalWires and
@@ -368,9 +507,9 @@ describe("wire-dealer", () => {
     const STORED_CONFIGS: Array<{ totalWires: number; expected: Record<number, number[]> }> = [
       { totalWires: 24, expected: { 2: [12, 12], 3: [12, 6, 6], 4: [6, 6, 6, 6] } }, // missions 1, 2
       { totalWires: 16, expected: { 2: [8, 8], 3: [8, 4, 4], 4: [4, 4, 4, 4] } }, // mission 3
-      { totalWires: 28, expected: { 2: [14, 14], 3: [14, 7, 7], 4: [7, 7, 7, 7] } }, // mission 4
-      { totalWires: 32, expected: { 2: [16, 16], 3: [16, 8, 8], 4: [8, 8, 8, 8] } }, // missions 5, 6
-      { totalWires: 36, expected: { 2: [18, 18], 3: [18, 9, 9], 4: [9, 9, 9, 9] } }, // missions 7, 8
+      { totalWires: 28, expected: { 2: [14, 14], 3: [14, 7, 7], 4: [7, 7, 7, 7] } }, // historical mission 4
+      { totalWires: 32, expected: { 2: [16, 16], 3: [16, 8, 8], 4: [8, 8, 8, 8] } }, // historical missions 5, 6
+      { totalWires: 36, expected: { 2: [18, 18], 3: [18, 9, 9], 4: [9, 9, 9, 9] } }, // historical missions 7, 8
     ];
 
     it("reproduces all 24 stored 2p/3p/4p configs exactly", () => {
@@ -381,16 +520,18 @@ describe("wire-dealer", () => {
       }
     });
 
-    it("produces the new 5-player deal per mission's totalWires — index 0 (captain) gets the largest tray", () => {
+    it("produces historical and current 5-player deals — index 0 (captain) gets the largest tray", () => {
       expect(computeWireCounts(24, 5)).toEqual([5, 5, 5, 5, 4]);
       expect(computeWireCounts(16, 5)).toEqual([4, 3, 3, 3, 3]);
       expect(computeWireCounts(28, 5)).toEqual([6, 6, 6, 5, 5]);
       expect(computeWireCounts(32, 5)).toEqual([7, 7, 6, 6, 6]);
       expect(computeWireCounts(36, 5)).toEqual([8, 7, 7, 7, 7]);
+      expect(computeWireCounts(49, 5)).toEqual([10, 10, 10, 10, 9]);
+      expect(computeWireCounts(50, 5)).toEqual([10, 10, 10, 10, 10]);
     });
 
     it("the dealt total always equals totalWires exactly, for every player count 1-5 (#220's guarantee, generalised)", () => {
-      for (const totalWires of [16, 24, 28, 32, 36]) {
+      for (const totalWires of [16, 24, 28, 32, 36, 49, 50]) {
         for (let playerCount = 1; playerCount <= 5; playerCount++) {
           const counts = computeWireCounts(totalWires, playerCount);
           expect(counts.reduce((a, b) => a + b, 0), `totalWires=${totalWires} playerCount=${playerCount}`).toBe(totalWires);
@@ -399,7 +540,7 @@ describe("wire-dealer", () => {
     });
 
     it("no player ever receives a partial tray — tray sizes are always whole numbers", () => {
-      for (const totalWires of [16, 24, 28, 32, 36]) {
+      for (const totalWires of [16, 24, 28, 32, 36, 49, 50]) {
         for (const trayCount of [4, 5]) {
           for (const size of computeTraySizes(totalWires, trayCount)) {
             expect(Number.isInteger(size)).toBe(true);
@@ -408,9 +549,14 @@ describe("wire-dealer", () => {
       }
     });
 
-    it("every real mission's totalWires is divisible by 4 — the structural invariant the model depends on", () => {
+    it("every real mission splits into whole trays differing by at most one wire", () => {
       for (const mission of Object.values(MISSION_CONFIGS)) {
-        expect(mission.totalWires % 4).toBe(0);
+        for (const trayCount of [4, 5]) {
+          const sizes = computeTraySizes(mission.totalWires, trayCount);
+          expect(sizes.every(Number.isInteger)).toBe(true);
+          expect(Math.max(...sizes) - Math.min(...sizes)).toBeLessThanOrEqual(1);
+          expect(sizes.reduce((a, b) => a + b, 0)).toBe(mission.totalWires);
+        }
       }
     });
 
@@ -435,11 +581,8 @@ describe("wire-dealer", () => {
       }
     });
 
-    // computeTraySizes itself is a pure function and stays well-defined
-    // even off the totalWires%4===0 invariant (dealWires is what enforces
-    // that invariant, asserted in the mission-config test above) — this
-    // just confirms the sizes still sum correctly in that case.
-    it("computeTraySizes sums to totalWires even for a totalWires the tray model wasn't designed for", () => {
+    // Non-divisible totals are supported even outside the current missions.
+    it("computeTraySizes sums to totalWires for other non-divisible totals", () => {
       expect(computeTraySizes(17, 4).reduce((a, b) => a + b, 0)).toBe(17);
     });
   });

@@ -52,6 +52,7 @@ export function makeWire(overrides: Partial<Wire> = {}): Wire {
     value: "3",
     color: "blue",
     rackPosition: 1,
+    stand: 1,
     status: "hidden",
     ...overrides,
   };

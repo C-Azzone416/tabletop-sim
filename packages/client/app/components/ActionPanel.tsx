@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import type { Wire } from "@tabletop/shared";
+import { wireLabel } from "../lib/wireName";
 
 export type ActionMode = "idle" | "dual_cut" | "solo_cut" | "double_detector" | "reveal_reds";
 
@@ -171,7 +172,7 @@ export function ActionPanel({
                       : "border-outline/40"
                   }`}
                 >
-                  Wire #{w.rackPosition}
+                  {wireLabel(w, wires)}
                 </button>
               );
             })}

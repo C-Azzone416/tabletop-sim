@@ -6,16 +6,17 @@ export interface DealtWire {
   value: string;
   color: WireColor;
   rackPosition: number;
+  stand: number;
 }
 
-// One statement for the whole deal: a mission is 16-36 wires, and a round
+// One statement for the whole deal: a mission is 16-50 wires, and a round
 // trip for each is what made starting one slow.
 export async function createWires(gameId: string, dealt: readonly DealtWire[]): Promise<Wire[]> {
   const rows = await sql`
-    INSERT INTO wires (game_id, player_id, value, color, rack_position)
-    SELECT ${gameId}::uuid, d."playerId", d.value, d.color, d."rackPosition"
+    INSERT INTO wires (game_id, player_id, value, color, rack_position, stand)
+    SELECT ${gameId}::uuid, d."playerId", d.value, d.color, d."rackPosition", d.stand
     FROM jsonb_to_recordset(${JSON.stringify(dealt)}::jsonb)
-      AS d("playerId" uuid, value text, color text, "rackPosition" integer)
+      AS d("playerId" uuid, value text, color text, "rackPosition" integer, stand integer)
     RETURNING *
   `;
   return rows.map(mapWire);
@@ -47,9 +48,9 @@ export async function updateWireStatus(id: string, status: WireStatus): Promise<
   return mapWire(rows[0]);
 }
 
-export async function updateWirePlayer(id: string, playerId: string, rackPosition: number): Promise<Wire> {
+export async function updateWirePlayer(id: string, playerId: string, rackPosition: number, stand: number): Promise<Wire> {
   const rows = await sql`
-    UPDATE wires SET player_id = ${playerId}, rack_position = ${rackPosition} WHERE id = ${id} RETURNING *
+    UPDATE wires SET player_id = ${playerId}, rack_position = ${rackPosition}, stand = ${stand} WHERE id = ${id} RETURNING *
   `;
   return mapWire(rows[0]);
 }
@@ -114,6 +115,7 @@ function mapWire(row: Record<string, unknown>): Wire {
     value: row.value as string | null,
     color: row.color as WireColor,
     rackPosition: row.rack_position as number,
+    stand: row.stand as number,
     status: row.status as WireStatus,
   };
 }

@@ -53,6 +53,7 @@ const migrations = [
   '018_game_max_players.sql',
   '019_harden_join_code_and_turn_fk.sql',
   '020_turn_wire_refs_set_null.sql',
+  '021_wire_stand.sql',
 ];
 
 // #166 — arbitrary fixed key for this runner's session-level advisory lock.
