@@ -114,7 +114,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       # Pinned, not @latest — same class of problem #302 fixed for `npm
       # audit`, one step over. `vercel@latest` on 2026-09-14 resolved to
@@ -130,8 +130,10 @@ jobs:
       # by `npm view vercel@59.16.0 dependencies` having no path to cervel.
       # Bump this deliberately when there's a reason to, never silently via
       # @latest — that's the whole fix.
+      # main moved to 69.5.0 on Node 22 on 2026-12-28 and deployed production
+      # with it, so both branches now use that version.
       - name: Install Vercel CLI
-        run: npm install --global vercel@59.16.0
+        run: npm install --global vercel@69.5.0
 
       # #469 — these two ${{ }} uses ARE safe inline, despite the pattern
       # this issue otherwise moves away from: the substituted text is
