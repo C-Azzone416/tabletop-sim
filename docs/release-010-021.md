@@ -1,4 +1,4 @@
-# Release checklist for migrations 010–020
+# Release checklist for migrations 010–021
 
 **Hold the release until Caroline has reviewed the exact candidate and Bagel
 has verified a recoverable backup.** Merging to `main` deploys production.
@@ -25,9 +25,9 @@ An unsuccessful startup can still leave changed data.
 3. **Bagel**, when separately authorized, checks the target and search path
    using a read-only connection. Check `SELECT to_regclass('_migrations')`
    first. If the result is null or access fails, stop. The
-   [read-only inventory](../db/check-release-010-020.sql) compares exact
+   [read-only inventory](../db/check-release-010-021.sql) compares exact
    filenames and shows when each was recorded. Expect 001–009 applied.
-   Record the status of 010–020. Pause for gaps, unexpected names, partial
+   Record the status of 010–021. Pause for gaps, unexpected names, partial
    upgrades or a mismatch with the actual schema. A ledger row alone cannot
    verify the DDL. Never remove ledger rows to force a retry.
 4. **Bagel** drains writers and WebSocket sessions for the cutover. Prevent
@@ -55,7 +55,7 @@ An unsuccessful startup can still leave changed data.
 Baseline [main at 4f9cc6ac](https://github.com/C-Azzone416/tabletop-sim/tree/4f9cc6acb80a5ed2b2c4ed5aed1d71fc8b59b9c0)
 uses [this insert](https://github.com/C-Azzone416/tabletop-sim/blob/4f9cc6acb80a5ed2b2c4ed5aed1d71fc8b59b9c0/packages/server/src/db/games.ts#L4-L10).
 Each row describes the additional effect of that [migration](../db/migrations).
-**From 018 onward the old insert fails**, including after 019 and 020.
+**From 018 onward the old insert fails**, including after 019, 020 and 021.
 There are no supplied down migrations. The last column describes what
 reversing the schema would cost. Keep the schema intact during recovery.
 
@@ -72,6 +72,7 @@ reversing the schema would cost. Keep the schema intact during recovery.
 | 018 | Backfill capacity to 5 for Flip and 4 otherwise. Require it on new rooms with no default. | **No.** The old server omits capacity. Its joins also assume four seats. | A default of 4 fixes only the insert. Removing the column loses room limits. |
 | 019 | Require supplied join codes of at least four characters. Repair short codes and clear invalid turn holders. Deleting the current player clears the turn. | No additional failure. The old generator supplies six characters. Repaired codes are 32 characters and cannot be typed into the normal join form. | Constraints can be changed. Original codes and cleared references require a backup. |
 | 020 | Clear invalid wire targets on turns. Deleting a wire clears either reference. | No additional failure. Old turn readers accept null targets. | Foreign keys can be changed. Cleared references require a backup. |
+| 021 | Record which stand each wire sits on. Existing wires go on stand 1. | No additional failure. Old wire inserts default to stand 1. Old play ignores the column. | Removing the column loses the second stand in two- and three-player Wire rooms. |
 
 ### Rehearsal evidence
 
@@ -91,6 +92,16 @@ also flagged an unexpected filename in a read-only transaction. These tests
 use synthetic data. Bagel still needs to verify the real backup and the
 matching application separately.
 
+A second rehearsal on 2 January 2027 used a throwaway PostgreSQL 18 server and
+the real `db/migrate.ts` runner. The copy started at 009 with 500 profiles,
+300 rooms, 1,200 players and 7,200 wires, all synthetic. Applying 010–021 took
+under a second and kept every row count. The inventory listed all 21 names as
+applied, and every existing wire was on stand 1. The old wire insert still
+worked, and the old room insert failed on `max_players` as expected. Restoring
+the 009 backup into a separate database recovered the same counts and nine
+ledger entries, and the old room insert worked there. Production timing will
+depend on its size and load.
+
 To reproduce the compatibility check, use only a disposable in-memory
 PostgreSQL instance. Apply the baseline through 009, then apply each file
 in order in its own transaction. After each commit, try the previous insert
@@ -104,7 +115,7 @@ and on the restored 009 snapshot using the in-memory SQL connection.
 ## Cutover and recovery
 
 - Allow one new server to start under maintenance. Check the revision and
-  boot logs, verify all 20 names and confirm the client matches. Have an
+  boot logs, verify all 21 names and confirm the client matches. Have an
   authorized tester verify sign-in, hosting, joining and reconnecting before
   admitting general traffic. Require existing tabs to reload.
 - The [runner](../db/migration-runner.ts) commits each migration and its

@@ -1,4 +1,4 @@
--- Release 010-020, read-only. Use the migration runner's schema search path.
+-- Release 010-021, read-only. Use the migration runner's schema search path.
 -- A missing or unreadable _migrations table is a stop condition.
 -- Compare full names including the baseline and surface unexpected entries.
 WITH expected(name) AS (
@@ -22,7 +22,8 @@ WITH expected(name) AS (
     ('017_flip_round_breakdown.sql'),
     ('018_game_max_players.sql'),
     ('019_harden_join_code_and_turn_fk.sql'),
-    ('020_turn_wire_refs_set_null.sql')
+    ('020_turn_wire_refs_set_null.sql'),
+    ('021_wire_stand.sql')
 )
 SELECT coalesce(e.name, m.name) AS migration,
        CASE WHEN e.name IS NULL THEN 'unexpected'
