@@ -65,14 +65,14 @@ export function GameBoard({
   const [dualCutWireId, setDualCutWireId] = useState<string | null>(null);
   const [dualCutGuess, setDualCutGuess] = useState("");
 
-  // Solo Cut: up to 2 selected wire IDs
-  const [soloCutSelected, setSoloCutSelected] = useState<string[]>([]);
+  // Solo Cut: the wire that was picked. It stands for every wire it covers.
+  const [soloCutWireId, setSoloCutWireId] = useState<string | null>(null);
 
   const resetAction = () => {
     setActionMode("idle");
     setDualCutWireId(null);
     setDualCutGuess("");
-    setSoloCutSelected([]);
+    setSoloCutWireId(null);
   };
 
   // Step 1: proposer clicks an opponent wire tile → open guess popup
@@ -93,23 +93,25 @@ export function GameBoard({
     setDualCutGuess("");
   };
 
-  // Solo Cut handlers
+  const localWires = wires
+    .filter((w) => w.playerId === localPlayerId && w.status === "hidden")
+    .sort((a, b) => a.rackPosition - b.rackPosition);
+
+  // Solo Cut (#265): a yellow wire covers every yellow wire, a blue one every
+  // wire of its number. Only the server knows whether anyone else holds more.
+  const soloCutWire = localWires.find((w) => w.id === soloCutWireId);
+  const soloCutWires = soloCutWire
+    ? localWires.filter((w) =>
+        w.color === soloCutWire.color && (w.color === "yellow" || w.value === soloCutWire.value))
+    : [];
+
   const handleOwnWireClick = (wireId: string) => {
-    setSoloCutSelected((prev) => {
-      if (prev.includes(wireId)) return prev.filter((id) => id !== wireId);
-      if (prev.length >= 2) return prev;
-      return [...prev, wireId];
-    });
+    setSoloCutWireId(soloCutWires.some((w) => w.id === wireId) ? null : wireId);
   };
 
-  const [soloCutValue1, soloCutValue2] = soloCutSelected.map(
-    (id) => wires.find((w) => w.id === id)?.value ?? null,
-  );
-  const soloCutMatches = soloCutValue1 != null && soloCutValue1 === soloCutValue2;
-
   const handleSoloCutConfirm = () => {
-    if (soloCutMatches) {
-      onSoloCut(soloCutValue1);
+    if (soloCutWire?.value) {
+      onSoloCut(soloCutWire.color === "yellow" ? "YELLOW" : soloCutWire.value);
       resetAction();
     }
   };
@@ -125,9 +127,6 @@ export function GameBoard({
 
   // Step 3: proposer picks own wire after correct guess
   const isCompletingDualCut = !!(pendingDualCutCorrect && isProposer);
-  const localWires = wires
-    .filter((w) => w.playerId === localPlayerId && w.status === "hidden")
-    .sort((a, b) => a.rackPosition - b.rackPosition);
   const localStands = [...new Set(wires.filter((w) => w.playerId === localPlayerId).map((w) => w.stand))].sort();
 
   return (
@@ -203,7 +202,7 @@ export function GameBoard({
             : undefined;
 
           const soloCutSelectableIds = isSoloCutLocal
-            ? playerWires.filter((w) => w.value !== null && w.status === "hidden").map((w) => w.id)
+            ? localWires.filter((w) => w.value !== null && w.color !== "red").map((w) => w.id)
             : undefined;
 
           // Highlight the pending dual cut target wire
@@ -251,7 +250,7 @@ export function GameBoard({
                 wires={playerWires}
                 isLocal={isLocal}
                 selectedWireId={pendingDualCutSelectedId ?? (isDualCutTarget ? dualCutWireId : null)}
-                selectedWireIds={isSoloCutLocal ? soloCutSelected : undefined}
+                selectedWireIds={isSoloCutLocal ? soloCutWires.map((w) => w.id) : undefined}
                 selectableWireIds={dualCutSelectableIds ?? soloCutSelectableIds}
                 onSelectWire={
                   isDualCutTarget
@@ -278,10 +277,7 @@ export function GameBoard({
           mode={actionMode}
           onSetMode={setActionMode}
           onCancel={resetAction}
-          soloCutSelectedCount={soloCutSelected.length}
-          soloCutMatchStatus={
-            soloCutSelected.length < 2 ? "idle" : soloCutMatches ? "valid" : "mismatch"
-          }
+          soloCutWires={soloCutWires}
           onSoloCutConfirm={handleSoloCutConfirm}
           onDoubleDetector={onDoubleDetector}
           onRevealReds={onRevealReds}

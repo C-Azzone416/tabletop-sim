@@ -49,7 +49,7 @@ export function PlayerRack({
       isLocal={isLocal}
       isSelected={selectedWireId === wire.id || !!selectedWireIds?.includes(wire.id)}
       isSelectable={!!selectableWireIds?.includes(wire.id)}
-      onSelect={onSelectWire ? () => onSelectWire(wire.id) : undefined}
+      onSelect={onSelectWire && selectableWireIds?.includes(wire.id) ? () => onSelectWire(wire.id) : undefined}
       infoTokens={infoTokens.filter((t) => t.wireId === wire.id)}
     />
   );

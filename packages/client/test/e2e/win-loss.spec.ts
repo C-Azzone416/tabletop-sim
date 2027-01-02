@@ -138,7 +138,6 @@ test("mission win condition: all safe wires cleared shows Mission Complete overl
 
     await page.getByRole("button", { name: "Solo Cut" }).click();
     await dup.wires[0].click();
-    await dup.wires[1].click();
 
     const confirmBtn = page.getByRole("button", { name: "Confirm Solo Cut" });
     await expect(confirmBtn).toBeEnabled({ timeout: 5_000 });
@@ -190,7 +189,6 @@ test("continue playing: captain wins then starts the next mission, same join cod
 
     await page.getByRole("button", { name: "Solo Cut" }).click();
     await dup.wires[0].click();
-    await dup.wires[1].click();
     await page.getByRole("button", { name: "Confirm Solo Cut" }).click();
     await expect(page.getByText("Mission Complete!")).toBeVisible({ timeout: 10_000 });
 
@@ -207,18 +205,27 @@ test("continue playing: captain wins then starts the next mission, same join cod
   }
 });
 
-// ── Test: Mission win via a yellow colour-scoped solo-cut (BLOCKED) ────────
+// ── Test: Missions 3 to 8 can be won (#190, #265) ─────────────────────────
 //
-// #253 gap-list item 4: a winning cut that's a yellow colour-scoped
-// solo-cut (mission 5-8), confirming checkWinCondition correctly counts a
-// colour-scoped cut set toward "all wires cut" — not just a value-matched
-// blue pair. #256 added `seedNearWinGame(mission, { color: "yellow" })`
-// server-side for exactly this. It's still unreachable through the real
-// UI: same root cause as wire-cutting.spec.ts's skipped yellow solo-cut
-// test (#265) — GameBoard.tsx's solo-cut selection only recognizes a
-// value-matched pair and never constructs the 'YELLOW' sentinel
-// executeSoloCut needs for a colour-scoped cut, so "Confirm Solo Cut" can
-// never enable for a yellow-only selection regardless of how the game was
-// seeded. See #265 for the full reproduction and suggested client scope.
+// Each of them deals one yellow wire, and 5 to 8 a red one that is never cut.
 
-test.skip("mission win via a yellow colour-scoped solo-cut — BLOCKED on #265 (no client UI path for a colour-scoped solo cut)", () => {});
+for (const mission of [3, 4, 5, 6, 7, 8]) {
+  test(`Given only the yellow wire is left to cut in mission ${mission}, When its holder solo cuts it, Then the mission is won`, async ({
+    page,
+  }) => {
+    const seed = await seedNearWinGame(mission, { color: "yellow" });
+    try {
+      await page.goto(gameUrl(seed));
+      await page.getByRole("button", { name: "Solo Cut" }).click();
+      const left = page.locator('button[data-wire-status="hidden"]');
+      await page.locator('button[data-wire-status="hidden"][data-wire-color="yellow"]').click();
+      await expect(page.getByText("Cut your yellow wire.")).toBeVisible();
+      await page.getByRole("button", { name: "Confirm Solo Cut" }).click();
+
+      await expect(page.getByText("Mission Complete!")).toBeVisible({ timeout: 10_000 });
+      await expect(left).toHaveCount(mission >= 5 ? 1 : 0);
+    } finally {
+      await cleanupGame(seed.joinCode);
+    }
+  });
+}

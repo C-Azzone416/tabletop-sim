@@ -25,8 +25,7 @@ describe("ActionPanel", () => {
       mode: "idle" as const,
       onSetMode,
       onCancel,
-      soloCutSelectedCount: 0,
-      soloCutMatchStatus: "idle" as const,
+      soloCutWires: [],
       onSoloCutConfirm,
       onDoubleDetector,
       onRevealReds,
@@ -107,34 +106,20 @@ describe("ActionPanel", () => {
   });
 
   describe("solo_cut mode", () => {
-    it("prompts for a first wire when nothing is selected, and disables Confirm", () => {
-      setup({ mode: "solo_cut", soloCutSelectedCount: 0, soloCutMatchStatus: "idle" });
-      expect(screen.getByText("Select a revealed wire from your rack.")).toBeInTheDocument();
+    it("asks for a wire and disables Confirm when nothing is picked", () => {
+      setup({ mode: "solo_cut" });
+      expect(screen.getByText("Pick a blue or yellow wire on your rack.")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Confirm Solo Cut" })).toBeDisabled();
     });
 
-    it("prompts for a second wire after one is selected", () => {
-      setup({ mode: "solo_cut", soloCutSelectedCount: 1, soloCutMatchStatus: "idle" });
-      expect(screen.getByText("Select one more matching wire.")).toBeInTheDocument();
-    });
-
-    it("shows a mismatch message and keeps Confirm disabled when wires don't match", () => {
-      setup({ mode: "solo_cut", soloCutSelectedCount: 2, soloCutMatchStatus: "mismatch" });
-      expect(screen.getByText("Selected wires don't match.")).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Confirm Solo Cut" })).toBeDisabled();
-    });
-
-    it("shows a ready message and enables Confirm when wires match", async () => {
+    it("says what will be cut and enables Confirm once a wire is picked", async () => {
       const user = userEvent.setup();
       const { onSoloCutConfirm } = setup({
         mode: "solo_cut",
-        soloCutSelectedCount: 2,
-        soloCutMatchStatus: "valid",
+        soloCutWires: [makeWire({ id: "w1", value: "4" }), makeWire({ id: "w2", value: "4" })],
       });
-      expect(screen.getByText("Wires match — ready to cut!")).toBeInTheDocument();
-      const confirmBtn = screen.getByRole("button", { name: "Confirm Solo Cut" });
-      expect(confirmBtn).not.toBeDisabled();
-      await user.click(confirmBtn);
+      expect(screen.getByText(/Cut all 2 of your 4s\./)).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Confirm Solo Cut" }));
       expect(onSoloCutConfirm).toHaveBeenCalled();
     });
   });

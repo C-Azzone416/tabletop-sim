@@ -15,14 +15,19 @@ interface ActionPanelProps {
   mode: ActionMode;
   onSetMode: (mode: ActionMode) => void;
   onCancel: () => void;
-  // Solo cut — wire selection happens on board tiles
-  soloCutSelectedCount: number;
-  soloCutMatchStatus: "idle" | "valid" | "mismatch";
+  // Solo cut — the wires the cut covers, picked on the board tiles
+  soloCutWires: Wire[];
   onSoloCutConfirm: () => void;
   // Double detector — wire selection stays in this panel
   onDoubleDetector: (targetWireId: string, targetWireId2: string) => void;
   // Reveal reds — one-click action
   onRevealReds: () => void;
+}
+
+function soloCutText([first, ...rest]: Wire[]): string {
+  const yellow = first.color === "yellow";
+  if (rest.length === 0) return `Cut your ${yellow ? "yellow wire" : first.value}.`;
+  return `Cut all ${rest.length + 1} of your ${yellow ? "yellow wires" : `${first.value}s`}.`;
 }
 
 export function ActionPanel({
@@ -34,8 +39,7 @@ export function ActionPanel({
   mode,
   onSetMode,
   onCancel,
-  soloCutSelectedCount,
-  soloCutMatchStatus,
+  soloCutWires,
   onSoloCutConfirm,
   onDoubleDetector,
   onRevealReds,
@@ -109,7 +113,7 @@ export function ActionPanel({
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-medium uppercase tracking-wide text-ink-muted">
           {mode === "dual_cut" && "Dual Cut — Click an opponent's wire to guess its value"}
-          {mode === "solo_cut" && "Solo Cut — Select 2 matching wires on your rack"}
+          {mode === "solo_cut" && "Solo Cut — Cut everything that is left of a number, or of yellow"}
           {mode === "double_detector" && "Double Detector — Pick 2 wires to compare"}
           {mode === "reveal_reds" && "Reveal Reds"}
         </h3>
@@ -127,16 +131,13 @@ export function ActionPanel({
       {mode === "solo_cut" && (
         <div className="space-y-2">
           <p className="text-sm text-ink-muted">
-            {soloCutSelectedCount === 0 && "Select a revealed wire from your rack."}
-            {soloCutSelectedCount === 1 && "Select one more matching wire."}
-            {soloCutSelectedCount >= 2 && soloCutMatchStatus === "valid" && "Wires match — ready to cut!"}
-            {soloCutSelectedCount >= 2 && soloCutMatchStatus === "mismatch" && (
-              <span className="text-danger">Selected wires don&apos;t match.</span>
-            )}
+            {soloCutWires.length === 0
+              ? "Pick a blue or yellow wire on your rack."
+              : `${soloCutText(soloCutWires)} This only works if nobody else has any left.`}
           </p>
           <button
             onClick={onSoloCutConfirm}
-            disabled={soloCutMatchStatus !== "valid"}
+            disabled={soloCutWires.length === 0}
             className={secondaryBtn}
           >
             Confirm Solo Cut
