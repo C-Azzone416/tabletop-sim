@@ -1,0 +1,466 @@
+/* =========================================================================
+   CABINET — theme
+   @tabletop/client · Tailwind 4 (CSS-first config, no tailwind.config.js)
+
+   Import this ONCE from the App Router root layout:
+       import "@/styles/theme.css";
+
+   Layer order matters: @import "tailwindcss" first, then the runtime
+   custom properties, then @theme inline mapping them to utilities.
+
+   RULES
+   - Components use Tailwind utilities generated from these tokens
+     (bg-surface, text-ink, border-outline, shadow-print-md...).
+   - Never write a hex in a component, and never use an arbitrary value
+     like bg-[#E43126]. If a token is missing, add it here first and log it
+     in DESIGN.md §14.
+   - Raw brand values live only in this file.
+   ========================================================================= */
+
+@import "tailwindcss";
+
+/* Per-game token files (--wire-* stays here directly since Wire is the
+   default game; a second title's own object colors get their own file —
+   see styles/games/flip.css). Chained via CSS @import, not a JS-level
+   `import "*.css"` from a component: Tailwind 4's `@theme` processing only
+   activates within the CSS graph rooted at `@import "tailwindcss"` above,
+   so a file pulled in independently by Next's bundler never gets its
+   `@theme inline` block turned into utility classes — its plain custom
+   properties still pass through (harmless), but no `bg-flip-num-*` class
+   is ever generated. Confirmed by a real build (#364/#393): the raw
+   `--flip-num-7` variable was present in the compiled CSS, the `.bg-flip-num-7`
+   utility was not. Chaining here, scoped entirely by [data-game="flip"]
+   selectors inside the file itself, costs Wire players nothing at runtime
+   and is the only way Tailwind will actually generate the classes. */
+@import "./games/flip.css";
+
+/* Class-based dark mode. Tailwind 4 has no darkMode config key — this is it. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* -------------------------------------------------------------------------
+   1. RUNTIME VALUES
+   Plain custom properties so they can flip at runtime. @theme inline below
+   points the utilities at these, so a single class on <html> reskins the app.
+
+   Both this block and the DARK block below live in @layer base: unlayered
+   CSS always beats layered CSS regardless of media-query match or source
+   order, so if only one side were layered its declarations could never win
+   the cascade against the other.
+   ------------------------------------------------------------------------- */
+
+@layer base {
+:root {
+  color-scheme: light dark;
+
+  /* raw brand — used directly only by GameRoomScene's illustration */
+  --cab-red: #E43126;
+  --cab-sky: #2BB3E8;
+  --cab-sun: #FFC53D;
+  --cab-grass: #2E9E5B;
+
+  /* semantic — LIGHT (native scheme) */
+  --surface: #FBF7EF;
+  --surface-raised: #FFFFFF;
+  --surface-table: #FFFFFF;
+  /* Rack tint = "yours" (#245). Deep amber, NOT --cab-sun: the sun hex is
+     --wire-yellow, and a rack painted with it was byte-identical to a yellow
+     wire while being full of wire tiles. Same value in both schemes; ink and
+     border track the scheme's --ink-inverse/--outline. */
+  --surface-rack: #7A5A0D;
+  --rack-ink: #FBF7EF;
+  --rack-border: #10233F;
+
+  --ink: #10233F;
+  --ink-muted: #5A6D86;
+  --ink-inverse: #FBF7EF;
+
+  --outline: #10233F;
+  --line-soft: rgb(16 35 63 / 0.24);
+
+  --accent: #E43126;
+  --accent-ink: #FFFFFF;
+  --info: #2BB3E8;
+  --success: #2E9E5B;
+  --warning: #FFC53D;
+  --warning-ink: #10233F;
+  --danger: #E43126;
+
+  --shadow-ink: #10233F;
+  --halftone: #10233F;
+  --halftone-opacity: 0.16;
+
+  /* game interior — the play surface (board, rack, pieces, seats only;
+     see DESIGN-APPENDIX.md §3 "platform frame vs game interior").
+     Defaults to Cabinet's own values; a second title overrides this
+     layer under [data-game="<slug>"], never the platform layer. */
+  --game-table: #FFFFFF;
+  --game-rack: #7A5A0D;
+  --game-rack-ink: #FBF7EF;
+  --game-rack-border: #10233F;
+  /* WARNING (#245): --game-accent is byte-identical to --wire-red in both
+     schemes. It has no consumers today, so nothing is broken — but the first
+     component that paints it onto, or adjacent to, a wire-bearing surface
+     reproduces the #245 collision with red, which carries instant-loss
+     semantics. Before using it there, give it its own hex off --wire-red.
+     Kept rather than removed because DESIGN-APPENDIX §3 lists it in the
+     game-interior inventory; dropping it is a doc change, not a token edit. */
+  --game-accent: #E43126;
+  --game-accent-ink: #FFFFFF;
+
+  /* concealed/face-down representation (DESIGN.md C1, issue #235): must sit
+     outside this game's blue/yellow/red object palette, so it can never read
+     as one of the rule-bearing wire colours. Grape is the only brand hue
+     that isn't already claimed by a wire colour or a semantic status token. */
+  --game-concealed: #7B4CC4;
+  --game-concealed-ink: #FFFFFF;
+
+  /* revealed-but-not-cut wire border (Caroline's ruling, both halves on
+     #281): ONE common colour for every revealed wire, regardless of its
+     own hue — hue means wire-identity or revealed-state, never both at
+     once. Per DESIGN-APPENDIX §3's exclusivity rule it must sit off the
+     wire palette, off --game-concealed, and off the seat palette; every
+     brand hue is already claimed by a wire or a seat (red/sky/sun/grass/
+     grape = p1-p5), same wall #245 hit for the rack, so this is a new
+     off-brand hex rather than a reused one. */
+  --game-revealed: #1B7F79;
+
+  /* wire colours (Caroline's ruling, 2026-08-02) — the game's rule-bearing
+     object vocabulary, owned separately from the seat palette it used to
+     borrow. Wire.tsx previously mapped yellow -> --p3, which welded wire
+     identity to seat 3: re-tinting a wire re-tinted a seat, and the rack's
+     "yellow means yours" collision (#245) could not be fixed without moving
+     both. These start as the exact hexes the seat tokens hold today — the
+     split is a no-op rename, and the palette decision rides on top of it as
+     a one-file hex edit. */
+  --wire-blue: #2BB3E8;
+  --wire-yellow: #FFC53D;
+  --wire-red: #E43126;
+
+  /* player seats */
+  --p1: #E43126; --p1-ink: #FFFFFF;
+  --p2: #2BB3E8; --p2-ink: #10233F;
+  --p3: #FFC53D; --p3-ink: #10233F;
+  --p4: #2E9E5B; --p4-ink: #FFFFFF;
+  --p5: #7B4CC4; --p5-ink: #FFFFFF;
+
+  /* landing illustration (GameRoomScene, #419) — a fixed evening room, not
+     re-themed by light/dark: these never get a .dark override, same as the
+     hardcoded hex they replace. String-light bulbs and card/piece accents
+     still pull from the brand tokens above; only colors with no brand
+     equivalent (wood, wall, floor, lamplight) get their own token here. */
+  --scene-wall-top: #2A1F3D;
+  --scene-wall-bottom: #4A3A2A;
+  --scene-floor-far: #5A3A1E;
+  --scene-floor-near: #8A5A2E;
+  --scene-horizon: #2A1A0E;
+  --scene-wood-light: #8A5A32;
+  --scene-wood-dark: #4A2C14;
+  --scene-lamp-glow: #FFE9B0;
+  --scene-lamp-cord: #2C2C2C;
+  --scene-lamp-shade: #E8943A;
+  --scene-lamp-shade-rim: #FFCF82;
+  --scene-table-top-1: #E8B876;
+  --scene-table-top-2: #C98A44;
+  --scene-table-top-3: #9A6428;
+  --scene-table-side-top: #8A5A28;
+  --scene-table-side-bottom: #5C3A18;
+  --scene-shadow-ink: #160D05;
+  --scene-contact-shadow: #1A0F06;
+  --scene-window-frame: #3A6F8F;
+  --scene-window-glow: #BFE4F2;
+  --scene-string-wire: #3A2F27;
+  --scene-card-face: #FFFFFF;
+  --scene-die-pip: #333333;
+  --scene-die-accent-bg: #FFE1DC;
+  --scene-die-accent-pip: #C0392B;
+  --scene-meeple-red-light: #FF7A6E;
+  --scene-meeple-red-dark: #C21F16;
+  --scene-meeple-sky-light: #7FD6F5;
+  --scene-meeple-sky-dark: #1D86AE;
+  --scene-meeple-sun-light: #FFE18F;
+  --scene-meeple-sun-dark: #D89A16;
+  --scene-meeple-grass-light: #68C98D;
+  --scene-meeple-grass-dark: #1F7A45;
+  --scene-meeple-grape-light: #AD86E0;
+  --scene-meeple-grape-dark: #5C3699;
+}
+}
+
+/*
+  DARK — a translation, not an inversion. Two rules exist only here:
+  1. --shadow-ink goes DARKER than the surface. A paper-colored offset shadow
+     on every card turns the screen into a field of glowing boxes.
+  2. (retired by #245) --surface-rack used to be deep amber with a full-
+     brightness sun edge here, because the light rack was full-brightness sun
+     and that is unusable across the bottom third of a dark screen. The rack
+     is now deep amber in BOTH schemes, so the night-legibility problem the
+     override existed to solve is solved by the base value — and the sun edge
+     is gone, because it was --wire-yellow exactly (#245).
+*/
+@layer base {
+  .dark {
+    --surface: #0E1B2E;
+    --surface-raised: #132741;
+    --surface-table: #132741;
+    --surface-rack: #7A5A0D;
+    --rack-ink: #FBF7EF;
+    --rack-border: #FBF7EF;
+
+    --ink: #FBF7EF;
+    --ink-muted: #94A7BF;
+    --ink-inverse: #0E1B2E;
+
+    --outline: #FBF7EF;
+    --line-soft: rgb(251 247 239 / 0.22);
+
+    --accent: #FF5346;
+    --accent-ink: #0E1B2E;
+    --info: #4FC3F0;
+    --success: #3BBE72;
+    --warning: #FFC53D;
+    --danger: #FF5346;
+
+    --shadow-ink: #040C17;
+    --halftone: #FBF7EF;
+    --halftone-opacity: 0.07;
+
+    --game-table: #132741;
+    --game-rack: #7A5A0D;
+    --game-rack-ink: #FBF7EF;
+    --game-rack-border: #FBF7EF;
+    --game-accent: #FF5346;
+    --game-accent-ink: #0E1B2E;
+    --game-concealed: #A177E8;
+    --game-concealed-ink: #0E1B2E;
+    --game-revealed: #35A79E;
+
+    --wire-blue: #4FC3F0;
+    --wire-yellow: #FFC53D;
+    --wire-red: #FF5346;
+
+    --p1: #FF5346; --p1-ink: #0E1B2E;
+    --p2: #4FC3F0; --p2-ink: #0E1B2E;
+    --p3: #FFC53D; --p3-ink: #10233F;
+    --p4: #3BBE72; --p4-ink: #0E1B2E;
+    --p5: #A177E8; --p5-ink: #0E1B2E;
+  }
+
+  /* Follow the OS unless the user chose explicitly (.light / .dark wins).
+     Requires `export const viewport = { colorScheme: "light dark" }` in the
+     root layout — without it mobile browsers force-darken the app themselves
+     and wreck the player colors. */
+  @media (prefers-color-scheme: dark) {
+    :root:not(.light) {
+      --surface: #0E1B2E;
+      --surface-raised: #132741;
+      --surface-table: #132741;
+      --surface-rack: #7A5A0D;
+      --rack-ink: #FBF7EF;
+      --rack-border: #FBF7EF;
+      --ink: #FBF7EF;
+      --ink-muted: #94A7BF;
+      --ink-inverse: #0E1B2E;
+      --outline: #FBF7EF;
+      --line-soft: rgb(251 247 239 / 0.22);
+      --accent: #FF5346;
+      --accent-ink: #0E1B2E;
+      --info: #4FC3F0;
+      --success: #3BBE72;
+      --warning: #FFC53D;
+      --danger: #FF5346;
+      --shadow-ink: #040C17;
+      --halftone: #FBF7EF;
+      --halftone-opacity: 0.07;
+      --game-table: #132741;
+      --game-rack: #7A5A0D;
+      --game-rack-ink: #FBF7EF;
+      --game-rack-border: #FBF7EF;
+      --game-accent: #FF5346;
+      --game-accent-ink: #0E1B2E;
+      --game-concealed: #A177E8;
+      --game-concealed-ink: #0E1B2E;
+      --game-revealed: #35A79E;
+
+      --wire-blue: #4FC3F0;
+      --wire-yellow: #FFC53D;
+      --wire-red: #FF5346;
+      --p1: #FF5346; --p1-ink: #0E1B2E;
+      --p2: #4FC3F0; --p2-ink: #0E1B2E;
+      --p3: #FFC53D; --p3-ink: #10233F;
+      --p4: #3BBE72; --p4-ink: #0E1B2E;
+      --p5: #A177E8; --p5-ink: #0E1B2E;
+    }
+  }
+}
+
+/* -------------------------------------------------------------------------
+   2. UTILITIES
+   `inline` keeps the var() indirection at the use site, which is what makes
+   runtime theme switching work. Without it the values bake in at build time.
+   ------------------------------------------------------------------------- */
+
+@theme inline {
+  /* colors → bg-*, text-*, border-*, ring-*, fill-*, stroke-* */
+  --color-surface: var(--surface);
+  --color-surface-raised: var(--surface-raised);
+  --color-surface-table: var(--surface-table);
+  --color-surface-rack: var(--surface-rack);
+  --color-rack-ink: var(--rack-ink);
+  --color-rack-border: var(--rack-border);
+
+  --color-ink: var(--ink);
+  --color-ink-muted: var(--ink-muted);
+  --color-ink-inverse: var(--ink-inverse);
+
+  --color-outline: var(--outline);
+  --color-line-soft: var(--line-soft);
+
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-info: var(--info);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-warning-ink: var(--warning-ink);
+  --color-danger: var(--danger);
+
+  /* game interior — board, rack, pieces, seats only. Never buttons/chrome. */
+  --color-game-table: var(--game-table);
+  --color-game-rack: var(--game-rack);
+  --color-game-rack-ink: var(--game-rack-ink);
+  --color-game-rack-border: var(--game-rack-border);
+  --color-game-accent: var(--game-accent);
+  --color-game-accent-ink: var(--game-accent-ink);
+  --color-game-concealed: var(--game-concealed);
+  --color-game-concealed-ink: var(--game-concealed-ink);
+  --color-game-revealed: var(--game-revealed);
+
+  /* wire colours — text-wire-blue, border-wire-yellow, ring-wire-red … */
+  --color-wire-blue: var(--wire-blue);
+  --color-wire-yellow: var(--wire-yellow);
+  --color-wire-red: var(--wire-red);
+
+  --color-p1: var(--p1); --color-p1-ink: var(--p1-ink);
+  --color-p2: var(--p2); --color-p2-ink: var(--p2-ink);
+  --color-p3: var(--p3); --color-p3-ink: var(--p3-ink);
+  --color-p4: var(--p4); --color-p4-ink: var(--p4-ink);
+  --color-p5: var(--p5); --color-p5-ink: var(--p5-ink);
+
+  /* type scale → text-display-xl, text-body, text-micro …
+     line-height and tracking ride along with each size. */
+  --text-display-xl: 56px;
+  --text-display-xl--line-height: 54px;
+  --text-display-xl--letter-spacing: -0.035em;
+
+  --text-display-xl-sm: 40px;          /* phone default; step up at md: */
+  --text-display-xl-sm--line-height: 39px;
+  --text-display-xl-sm--letter-spacing: -0.035em;
+
+  --text-display-l: 40px;
+  --text-display-l--line-height: 40px;
+  --text-display-l--letter-spacing: -0.03em;
+
+  --text-display-l-sm: 31px;
+  --text-display-l-sm--line-height: 31px;
+  --text-display-l-sm--letter-spacing: -0.03em;
+
+  --text-heading: 24px;
+  --text-heading--line-height: 26px;
+  --text-heading--letter-spacing: -0.02em;
+
+  --text-subhead: 19px;
+  --text-subhead--line-height: 26px;
+  --text-subhead--letter-spacing: -0.01em;
+
+  --text-body-l: 17px;
+  --text-body-l--line-height: 26px;
+
+  --text-body: 15px;
+  --text-body--line-height: 23px;
+
+  --text-small: 13px;
+  --text-small--line-height: 18px;
+
+  --text-micro: 11px;
+  --text-micro--line-height: 14px;
+  --text-micro--letter-spacing: 0.14em;
+
+  /* fonts — wired to next/font in layout.tsx, see DESIGN.md §16 */
+  --font-sans: var(--font-archivo), system-ui, -apple-system, sans-serif;
+  --font-display: var(--font-archivo-black), system-ui, sans-serif;
+
+  /* radius → rounded-piece, rounded-cab, rounded-die */
+  --radius-piece: 2px;
+  --radius-cab: 4px;
+  --radius-die: 6px;
+
+  /* hard print shadows → shadow-print-sm|md|lg. Zero blur, always down-right. */
+  --shadow-print-sm: 3px 3px 0 var(--shadow-ink);
+  --shadow-print-md: 5px 5px 0 var(--shadow-ink);
+  --shadow-print-lg: 8px 8px 0 var(--shadow-ink);
+  --shadow-print-pressed: 1px 1px 0 var(--shadow-ink);
+
+  /* motion → duration-fast|base|slow, ease. See DESIGN-APPENDIX.md §7 for
+     when each duration applies; timers stay linear, never --ease. */
+  --t-fast: 120ms;
+  --t-base: 180ms;
+  --t-slow: 260ms;
+  --ease: cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+
+/* Spacing: Tailwind 4's default 4px step already matches this system exactly.
+   s1→p-1, s2→p-2, s3→p-3, s4→p-4, s5→p-6, s6→p-8, s7→p-12, s8→p-16, s9→p-24.
+   Do not add custom spacing tokens. */
+
+/* -------------------------------------------------------------------------
+   3. BASE
+   ------------------------------------------------------------------------- */
+
+@layer base {
+  body {
+    background-color: var(--surface);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 23px;
+  }
+
+  /* Focus is non-negotiable: 3px outline at 2px offset, never removed. */
+  :focus-visible {
+    outline: 3px solid var(--outline);
+    outline-offset: 2px;
+  }
+
+  /* Every number a player compares. Prevents layout shift on score updates. */
+  .tabular {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* -------------------------------------------------------------------------
+   4. UTILITIES that are identity, not convenience
+   ------------------------------------------------------------------------- */
+
+@utility halftone {
+  background-image: radial-gradient(var(--halftone) 1px, transparent 1.15px);
+  background-size: 14px 14px;
+  opacity: var(--halftone-opacity);
+}
+
+/* The press: button lands down-right and the shadow collapses. */
+@utility press {
+  transition: transform var(--t-fast) var(--ease),
+              box-shadow var(--t-fast) var(--ease);
+
+  &:active {
+    transform: translate(3px, 3px);
+    box-shadow: var(--shadow-print-pressed);
+  }
+}

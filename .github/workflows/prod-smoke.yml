@@ -11,13 +11,7 @@ name: Prod Smoke Check
 # a push-to-main run may race the platform deploy and probe the previous
 # deployment; that's acceptable because these are env-scope invariants rather
 # than code checks. workflow_dispatch/repository_dispatch allow on-demand
-# runs or a future deploy webhook.
-#
-# No schedule trigger, deliberately (Caroline, 2026-09-02, #352): prod is not
-# currently in use and has no deploy path today, so a periodic check would be
-# polling for drift that cannot occur — same reasoning that removed
-# staging-smoke's cron in #345/#348. Add one back if/when prod deploys and
-# sees real traffic again.
+# runs or a future deploy webhook. There is no periodic check (#353).
 on:
   push:
     branches: [main]
@@ -47,6 +41,11 @@ jobs:
         # #98 dev-tooling-gate state it exists to verify. If unset, the
         # script still runs and reports a distinct "couldn't verify" failure
         # rather than misreporting exposure — see prod-smoke-check.ts.
+        # #469 swept this file: safe. Every ${{ }} here is vars.*/secrets.*
+        # (repo-admin-configured, never attacker-influenceable text like a
+        # branch name, PR title, or commit message), and this workflow has
+        # no pull_request trigger at all — nothing here is reachable from
+        # anything a PR author controls.
         run: >-
           npx tsx scripts/prod-smoke-check.ts
           "${{ vars.PROD_SERVER_URL || 'https://tabletop-sim.onrender.com' }}"

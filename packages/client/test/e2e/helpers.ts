@@ -1,7 +1,35 @@
-import { request, type Page, type Locator } from "@playwright/test";
+import { request, expect, type Browser, type BrowserContext, type Page, type Locator } from "@playwright/test";
 
 export const API_URL = process.env.E2E_API_URL ?? "http://localhost:3001";
 export const BASE_URL = process.env.E2E_BASE_URL ?? "http://localhost:3000";
+
+/**
+ * Drives the real credentials sign-in on the landing page (#309's room-entry
+ * flow needs a genuine session, not the /dev/seed backdoor every other E2E
+ * spec uses) — click Join, type a name, submit, and wait for the
+ * authenticated landing to render. Suffixes `name` with a short random tag
+ * so concurrent runs (this repo's shared-machine reality) never collide on
+ * the same profile.
+ *
+ * Returns the exact name used, since callers need it to assert on player
+ * lists elsewhere in the lobby.
+ */
+export async function signInAsNewPlayer(page: Page, name: string): Promise<string> {
+  const uniqueName = `${name}${Math.random().toString(36).slice(2, 7)}`;
+  await page.goto(BASE_URL);
+  await page.getByRole("button", { name: "Join" }).click();
+  await page.getByPlaceholder("Choose your name").fill(uniqueName);
+  await page.getByRole("button", { name: "Enter the Room" }).click();
+  await expect(page.getByText("Playing as")).toBeVisible({ timeout: 10_000 });
+  return uniqueName;
+}
+
+/** Extracts the 6-character join code from a /game/:joinCode URL. */
+export function joinCodeFromUrl(page: Page): string {
+  const match = page.url().match(/\/game\/([A-Z0-9]{6})/);
+  if (!match) throw new Error(`Could not find a join code in URL: ${page.url()}`);
+  return match[1];
+}
 
 export interface SeedPlayer {
   name: string;
@@ -14,6 +42,11 @@ export interface SeedResult {
   playerName: string;
   mission: number;
   players: SeedPlayer[];
+}
+
+export interface SoloCutLegalSeedResult extends SeedResult {
+  soloCutValue: string;
+  soloCutColor: string;
 }
 
 /**
@@ -34,11 +67,11 @@ export interface SeedResult {
  */
 export async function seedGame(
   mission = 1,
-  options: { fastForward?: boolean } = {},
+  options: { fastForward?: boolean; players?: number } = {},
 ): Promise<SeedResult> {
-  const { fastForward = true } = options;
+  const { fastForward = true, players } = options;
   const ctx = await request.newContext({ baseURL: API_URL });
-  const res = await ctx.post("/dev/seed", { data: { mission } });
+  const res = await ctx.post("/dev/seed", { data: { mission, players } });
   if (!res.ok()) throw new Error(`Seed failed: ${res.status()}`);
   const result: SeedResult = await res.json();
 
@@ -56,15 +89,56 @@ export async function seedGame(
 
 /**
  * Seeds an active game positioned one correct solo cut from victory (server
- * PR #128's /dev/seed-near-win): finds a matching non-red hidden wire pair,
- * reassigns both to Dev, cuts every other hidden wire, and hands Dev the
- * turn. Lets checklist item 7 (mission win) be driven by a single real
- * solo_cut instead of an unverified multi-identity turn-ordered solver.
+ * PR #128's /dev/seed-near-win): finds a matching hidden wire pair in scope,
+ * reassigns it to Dev, cuts every other hidden wire, and hands Dev the turn.
+ * Lets checklist item 7 (mission win) be driven by a single real solo_cut
+ * instead of an unverified multi-identity turn-ordered solver.
+ *
+ * #256/#253 item 4: pass `{ color: "yellow" }` to position a colour-scoped
+ * near-win instead of the default value-matched blue pair. `mission` is
+ * left off the request entirely when unset (not defaulted to 1 here) so the
+ * server's own yellow-aware default (mission 3, the first with any yellow
+ * wires) applies — sending `mission: 1` alongside `color: "yellow"` would
+ * always fail, since mission 1 has none.
  */
-export async function seedNearWinGame(mission = 1): Promise<SeedResult> {
+export async function seedNearWinGame(
+  mission?: number,
+  options: { color?: "blue" | "yellow" } = {},
+): Promise<SeedResult> {
   const ctx = await request.newContext({ baseURL: API_URL });
-  const res = await ctx.post("/dev/seed-near-win", { data: { mission } });
+  const data: Record<string, unknown> = {};
+  if (mission !== undefined) data.mission = mission;
+  if (options.color) data.color = options.color;
+  const res = await ctx.post("/dev/seed-near-win", { data });
   if (!res.ok()) throw new Error(`Seed-near-win failed: ${res.status()}`);
+  return res.json();
+}
+
+/**
+ * Seeds an active game where Dev deterministically holds every wire in a
+ * legal solo-cut scope (server PR /dev/seed-solo-cut-legal, #165) — the
+ * only way a solo cut is legal per #150's hold-all-remaining rule. Mission
+ * 1 splits each value's 4 copies across 4 players, so a random /dev/seed
+ * deal gives this by chance with <1% probability; this replaces the old
+ * 5-attempt retry+skip loop that mostly skipped instead of exercising the
+ * scenario.
+ *
+ * #256/#253 item 2: pass `{ color: "yellow" }` for the colour-scoped
+ * variant — Dev ends up holding every hidden yellow wire in the game
+ * (any values), matching #190 Phase B's "must hold all remaining hidden
+ * yellow" legality rather than a value match. Same mission-default note as
+ * seedNearWinGame above.
+ */
+export async function seedSoloCutLegalGame(
+  mission?: number,
+  options: { color?: "blue" | "yellow" } = {},
+): Promise<SoloCutLegalSeedResult> {
+  const ctx = await request.newContext({ baseURL: API_URL });
+  const data: Record<string, unknown> = {};
+  if (mission !== undefined) data.mission = mission;
+  if (options.color) data.color = options.color;
+  const res = await ctx.post("/dev/seed-solo-cut-legal", { data });
+  if (!res.ok()) throw new Error(`Seed-solo-cut-legal failed: ${res.status()}`);
   return res.json();
 }
 
@@ -76,6 +150,18 @@ export async function cleanupGame(joinCode: string): Promise<void> {
 
 export function gameUrl({ joinCode, profileId, playerName }: SeedResult): string {
   return `${BASE_URL}/game/${joinCode}?profileId=${profileId}&playerName=${encodeURIComponent(playerName)}`;
+}
+
+/**
+ * gameUrl plus the dev-only seatOptions query param (see parseSeatOptions.ts),
+ * so the DevPanel seat switcher is populated with every seeded player. Kept
+ * separate from gameUrl because seatOptions also arms GameClient's #149
+ * setup→active auto-seat-follow, which specs driving the setup flow don't
+ * expect.
+ */
+export function gameUrlWithSeats(seed: SeedResult): string {
+  const seats = seed.players.map((p) => ({ name: p.name, profileId: p.profileId }));
+  return `${gameUrl(seed)}&seatOptions=${encodeURIComponent(JSON.stringify(seats))}`;
 }
 
 export async function advanceTurn(joinCode: string): Promise<{ currentTurnPlayerId: string; playerName: string }> {
@@ -93,14 +179,13 @@ export async function advanceTurn(joinCode: string): Promise<{ currentTurnPlayer
  * no server-side knowledge of the random /dev/seed deal is required.
  * Returns null if no duplicate-value pair exists in the current deal.
  *
- * Only checks wires with data-wire-status="hidden" — Wire.tsx only renders
- * the value span (span.text-lg.font-bold) for hidden wires, never for cut
- * ones. Checking the status attribute first (cheap, always present) avoids
- * calling .textContent() against a selector that will never resolve for a
- * cut wire, which would otherwise block for the full (unbounded by default)
- * Playwright action timeout per wire before the .catch() fires — fine when
- * every wire is hidden (the original scenario this was written for), but
- * pathological once some wires are already cut (e.g. a near-win seed).
+ * Only checks wires with data-wire-status="hidden" — cut wires also carry
+ * a data-wire-value (they're public info per #173), but this helper is
+ * hunting for a legal SOLO CUT candidate, which only exists among the
+ * player's still-hidden wires. Value is read from data-wire-value (#210),
+ * a stable attribute on the wire's own button — not the tile's inner
+ * markup, which #200's circular-chip rework for pending info tokens
+ * changed the shape/structure of.
  *
  * Since #150 (solo-cut hard legality), a candidate pair is only useful if
  * it's actually a LEGAL solo cut — the local player must hold every
@@ -123,9 +208,7 @@ export async function findLocalDuplicateValuePair(
     const btn = wireButtons.nth(i);
     const status = await btn.getAttribute("data-wire-status");
     if (status !== "hidden") continue;
-    const valueText = (
-      await btn.locator("span.text-lg.font-bold").textContent().catch(() => null)
-    )?.trim();
+    const valueText = (await btn.getAttribute("data-wire-value")) ?? undefined;
     if (!valueText) continue;
     const existing = byValue.get(valueText) ?? [];
     existing.push(btn);
@@ -141,9 +224,7 @@ export async function findLocalDuplicateValuePair(
     const wires = rack.locator('button[data-wire-position][data-wire-status="hidden"]');
     const wireCount = await wires.count();
     for (let i = 0; i < wireCount; i++) {
-      const infoValue = (
-        await wires.nth(i).locator('[data-testid="wire-info-token"]').textContent().catch(() => null)
-      )?.trim();
+      const infoValue = await wires.nth(i).getAttribute("data-wire-value");
       if (infoValue) opponentHiddenValues.add(infoValue);
     }
   }
@@ -171,11 +252,12 @@ export function playerContainer(page: Page, name: string): Locator {
 /**
  * Finds a wire value present in BOTH the local player's own rack (values
  * always visible to their owner — see findLocalDuplicateValuePair) and one
- * of the named opponents' racks (via that wire's info token badge — since
+ * of the named opponents' racks (via that wire's info token — since
  * /dev/seed pre-places an info token on every wire for every player, an
- * opponent's true hidden value is readable from data-testid="wire-info-token"
- * even though the wire itself renders as data-wire-status="hidden"; see
- * Wire.tsx and seedDevGame in packages/server/src/app.ts).
+ * opponent's true hidden value is readable off the wire's own
+ * data-wire-value attribute even though the wire itself renders as
+ * data-wire-status="hidden"; see Wire.tsx and seedDevGame in
+ * packages/server/src/dev/routes.ts).
  *
  * A shared value is exactly what's needed to drive a full Dual Cut: the
  * local player can guess the opponent's wire correctly (propose), and — once
@@ -200,9 +282,7 @@ export async function findDualCutOpportunity(
     const btn = localWireButtons.nth(i);
     const status = await btn.getAttribute("data-wire-status");
     if (status !== "hidden") continue;
-    const valueText = (
-      await btn.locator("span.text-lg.font-bold").textContent().catch(() => null)
-    )?.trim();
+    const valueText = (await btn.getAttribute("data-wire-value")) ?? undefined;
     if (valueText) localByValue.set(valueText, btn);
   }
   if (localByValue.size === 0) return null;
@@ -215,9 +295,7 @@ export async function findDualCutOpportunity(
       const btn = wireButtons.nth(i);
       const status = await btn.getAttribute("data-wire-status");
       if (status !== "hidden") continue;
-      const infoValue = (
-        await btn.locator('[data-testid="wire-info-token"]').textContent().catch(() => null)
-      )?.trim();
+      const infoValue = await btn.getAttribute("data-wire-value");
       if (infoValue && localByValue.has(infoValue)) {
         const ownWire = localByValue.get(infoValue)!;
         const posAttr = await ownWire.getAttribute("data-wire-position");
@@ -262,22 +340,22 @@ export async function findDualCutWrongGuessOpportunity(
     const btn = localWireButtons.nth(i);
     const status = await btn.getAttribute("data-wire-status");
     if (status !== "hidden") continue;
-    const valueText = (
-      await btn.locator("span.text-lg.font-bold").textContent().catch(() => null)
-    )?.trim();
+    const valueText = (await btn.getAttribute("data-wire-value")) ?? undefined;
     if (valueText) localValues.add(valueText);
   }
   if (localValues.size === 0) return null;
 
   for (const name of opponentNames) {
     const rack = playerContainer(page, name).locator('[data-testid="player-rack"]');
-    const wireButtons = rack.locator('button[data-wire-color="blue"][data-wire-status="hidden"]');
+    // No color filter: opponents' hidden-wire colors are redacted (#187).
+    // This helper only runs on mission 1, where every wire is blue, so any
+    // hidden wire qualifies; the true value still comes from the public
+    // info token that /dev/seed's fast-forward places on every wire.
+    const wireButtons = rack.locator('button[data-wire-position][data-wire-status="hidden"]');
     const count = await wireButtons.count();
     for (let i = 0; i < count; i++) {
       const wire = wireButtons.nth(i);
-      const realValue = (
-        await wire.locator('[data-testid="wire-info-token"]').textContent().catch(() => null)
-      )?.trim();
+      const realValue = await wire.getAttribute("data-wire-value");
       if (!realValue) continue;
       const wrongValue = [...localValues].find((v) => v !== realValue);
       if (wrongValue) {
@@ -292,18 +370,81 @@ export async function findDualCutWrongGuessOpportunity(
  * Finds the first hidden wire of the given color owned by one of the named
  * opponents (dual cut cannot target your own wire — see
  * executeProposeDualCut in packages/server/src/engine/game-engine.ts).
+ *
+ * #187 made opponents' hidden-wire colors invisible on the acting player's
+ * page (redacted server-side), so this reads each opponent's OWN view —
+ * where their colors are legitimately visible to themselves — in a
+ * throwaway browser context, notes the wire's public rack position, and
+ * targets that position back on the acting player's page.
+ *
+ * #431 — a WS disconnect is now a deliberate leave: it deletes the
+ * disconnecting (non-host) player's row and frees their seat, no grace
+ * period. This used to close each candidate's peek context once checked,
+ * on the theory that a closed connection was side-effect-free; it no
+ * longer is — closing ANY of them evicts that player, whether or not they
+ * turned out to hold the target color. A candidate who doesn't have it is
+ * NOT "done with": they're still meant to be seated for the rest of the
+ * scenario (the caller's later `toHaveCount(4)`-style assertions expect
+ * every seeded player still present).
+ *
+ * So nothing gets closed here at all. Every opened context is closed
+ * together, only once the caller is finished with the whole scenario, via
+ * the returned `cleanup()` (found) or internally (not found). The found
+ * candidate's own context/page are handed back live so the caller drives
+ * the rest of the scenario as that same identity on the same connection —
+ * reconnecting a second one as the same profile would just find them
+ * evicted the moment this function's contexts are cleaned up.
  */
 export async function findOpponentHiddenWireByColor(
   page: Page,
+  browser: Browser,
+  seed: SeedResult,
   opponentNames: string[],
   color: "blue" | "yellow" | "red",
-): Promise<{ wire: Locator; ownerName: string } | null> {
-  for (const name of opponentNames) {
-    const rack = playerContainer(page, name).locator('[data-testid="player-rack"]');
-    const wire = rack.locator(
-      `button[data-wire-color="${color}"][data-wire-status="hidden"]`,
-    ).first();
-    if ((await wire.count()) > 0) return { wire, ownerName: name };
+): Promise<{ wire: Locator; ownerName: string; context: BrowserContext; ownPage: Page; cleanup: () => Promise<void> } | null> {
+  const opened: BrowserContext[] = [];
+  try {
+    for (const name of opponentNames) {
+      const profile = seed.players.find((p) => p.name === name);
+      if (!profile) continue;
+      const ctx = await browser.newContext();
+      opened.push(ctx);
+      const ownPage = await ctx.newPage();
+      await ownPage.goto(gameUrl({ ...seed, profileId: profile.profileId, playerName: name }));
+      // NOT [data-testid="player-rack"].first() — that grabs the first
+      // player in SEAT order (always Dev/seat 0 in these dev-seeded games),
+      // not this viewer's own rack. GameBoard.tsx labels the local player
+      // "You"; that's the correct anchor for "this viewer's own rack".
+      const ownRack = ownPage
+        .getByText("You", { exact: true })
+        .locator('xpath=ancestor::div[.//*[@data-testid="player-rack"]][1]')
+        .locator('[data-testid="player-rack"]');
+      await ownRack.locator("button[data-wire-position]").first().waitFor({ timeout: 10_000 });
+      const candidates = ownRack.locator(
+        `button[data-wire-color="${color}"][data-wire-status="hidden"]`,
+      );
+      if ((await candidates.count()) > 0) {
+        const position = await candidates.first().getAttribute("data-wire-position");
+        if (position) {
+          const wire = playerContainer(page, name)
+            .locator('[data-testid="player-rack"]')
+            .locator(`button[data-wire-position="${position}"]`);
+          return {
+            wire,
+            ownerName: name,
+            context: ctx,
+            ownPage,
+            cleanup: async () => {
+              await Promise.all(opened.map((c) => c.close()));
+            },
+          };
+        }
+      }
+    }
+  } catch (err) {
+    await Promise.all(opened.map((c) => c.close()));
+    throw err;
   }
+  await Promise.all(opened.map((c) => c.close()));
   return null;
 }

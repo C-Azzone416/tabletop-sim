@@ -19,8 +19,8 @@ db/migrations/   ← SQL migrations
 ## Project Stack
 
 - **Server framework:** Fastify with `@fastify/websocket` and `@fastify/cors`
-- **Database:** Neon (serverless Postgres) via `@neondatabase/serverless`
-- **Schema:** `db/migrations/` contains SQL migrations (currently `001_initial_schema.sql`)
+- **Database:** Postgres: Neon via `@neondatabase/serverless`, `pg` for localhost (`src/db/client.ts`)
+- **Schema:** `db/migrations/` contains numbered SQL migrations (see `docs/local-dev.md` before adding one)
 - **Shared types:** `packages/shared/` — game entities and WebSocket message protocol
 - **Language:** TypeScript
 
@@ -44,7 +44,7 @@ You do **not** touch:
 
 ## Conventions
 
-- Use the Neon serverless driver (`@neondatabase/serverless`) for all database access — do not add another ORM or query builder unless explicitly asked.
+- Use the `sql` client from `src/db/client.ts` for all database access — do not add an ORM or query builder unless explicitly asked.
 - Prefer parameterized queries to prevent SQL injection.
 - Keep route handlers thin: extract business logic into modules under `packages/server/src/` (e.g. `src/engine/`, `src/routes/`, `src/db/`).
 - Name migration files with a sequential prefix: `NNN_description.sql`.

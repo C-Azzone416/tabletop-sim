@@ -1,20 +1,158 @@
-import Fastify from 'fastify';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
+import type { ServerMessage } from '@tabletop/shared';
 import cors from '@fastify/cors';
 import websocket from '@fastify/websocket';
 import * as gamesDb from './db/games.js';
 import * as playersDb from './db/players.js';
 import * as profilesDb from './db/profiles.js';
-import * as tokensDb from './db/tokens.js';
-import * as wiresDb from './db/wires.js';
-import { getMigrationsStatus } from './db/migrations.js';
-import * as engine from './engine/game-engine.js';
-import { handleMessage } from './ws/message-handler.js';
-import { removeConnection, setAuthenticatedUser, registerConnection } from './ws/connection-manager.js';
-import { authenticateUpgrade } from './ws/auth.js';
-import { broadcastGameState } from './ws/state-broadcaster.js';
+import * as outcomesDb from './db/outcomes.js';
+import { handleMessage, handleDisconnect, withTimeout } from './ws/message-handler.js';
+import {
+  beginReconnect, getAuthenticatedUser, setAuthenticatedUser, registerConnection,
+  hasPendingLeave, cancelPendingLeave, broadcastToGame,
+} from './ws/connection-manager.js';
+import { authenticateUpgrade, authenticateProfile } from './ws/auth.js';
+import { publishGameState } from './ws/state-broadcaster.js';
+import { inRoomOrder } from './ws/room-queue.js';
+import { TRUST_PROXY_ONE_HOP } from './trust-proxy.js';
+import { registerDevRoutes } from './dev/routes.js';
+
+// Retry only reads. Keep buffered commands out of the room until the seat
+// is verified. Persistent failure reaches the upgrade handler's retryable close.
+async function reconnectRead<T>(current: () => boolean, read: () => Promise<T>): Promise<T | undefined> {
+  for (let attempt = 0; current(); attempt++) {
+    try {
+      return await withTimeout(read(), 'reconnect');
+    } catch (err) {
+      if (attempt >= 2) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 100 * 2 ** attempt));
+    }
+  }
+}
+
+// #252 — pre-launch access gate. Two independent mechanisms, per Caroline's
+// requirement: a shared secret alone would still let anyone holding it mint
+// or claim any name, so the allow-list is not optional once the secret
+// exists. Both read once at boot, not per-request. Unset (dev/test default)
+// disables the corresponding gate entirely — see docs/local-dev.md. In
+// production, unset is a startup failure rather than a silent open door.
+function getAccessKey(): string | null {
+  return process.env.API_ACCESS_KEY?.trim() || null;
+}
+
+function getProfileAllowlist(): Set<string> | null {
+  const raw = process.env.PROFILE_ALLOWLIST;
+  if (!raw) return null;
+  const names = raw.split(',').map(n => n.trim().toLowerCase()).filter(Boolean);
+  return names.length > 0 ? new Set(names) : null;
+}
+
+// #259 — weasel's FINAL review of #252 flagged the naive `===` secret
+// comparison as timing-leaky (short-circuits on the first differing byte).
+// Hashing both sides to a fixed-size SHA-256 digest before comparing means
+// timingSafeEqual is always called on two equal-length (32-byte) buffers —
+// no length guard is needed at all, so there's nothing left to leak: unlike
+// comparing the raw strings, this reveals nothing about the candidate's
+// length OR content, only ever "matches" or "doesn't."
+function secretsMatch(candidate: string, expected: string): boolean {
+  const candidateDigest = createHash('sha256').update(candidate).digest();
+  const expectedDigest = createHash('sha256').update(expected).digest();
+  return timingSafeEqual(candidateDigest, expectedDigest);
+}
+
+// #264 — POST /profiles has no request-cost check, so anyone already
+// holding the #252 shared secret can enumerate PROFILE_ALLOWLIST membership
+// (200/201 vs 403) at whatever speed the server allows. This route's blast
+// radius is "which first names are invited," not game state — a lightweight
+// self-contained limiter matches that severity; no new dependency for one
+// low-risk route. Fixed-window per key, in-memory. Never pruned: bounded by
+// the count of distinct callers this process ever sees, a non-issue at this
+// project's scale (an invite-only game for a handful of people), and adding
+// a sweep/interval would need its own shutdown handling for one Low-severity
+// route.
+function createRateLimiter(max: number, windowMs: number): (key: string) => boolean {
+  const hits = new Map<string, { count: number; windowStart: number }>();
+  return (key: string): boolean => {
+    const now = Date.now();
+    const entry = hits.get(key);
+    if (!entry || now - entry.windowStart >= windowMs) {
+      hits.set(key, { count: 1, windowStart: now });
+      return true;
+    }
+    entry.count += 1;
+    return entry.count <= max;
+  };
+}
 
 export async function buildApp() {
-  const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? 'info', redact: ['req.url'] } });
+  const apiAccessKey = getAccessKey();
+  const profileAllowlist = getProfileAllowlist();
+
+  if (process.env.NODE_ENV === 'production') {
+    if (!apiAccessKey) {
+      throw new Error('API_ACCESS_KEY must be set in production — see docs/access-control.md (#252)');
+    }
+    if (!profileAllowlist) {
+      throw new Error('PROFILE_ALLOWLIST must be set in production — see docs/access-control.md (#252)');
+    }
+  }
+
+  // #82 — wire value/colour must never reach a log line, even by accident:
+  // the whole game mechanic is hidden information (#187), and a log is just
+  // another place the server can disclose state it isn't supposed to. Pino
+  // redact paths match exact depth, not arbitrary nesting, so this covers
+  // these field names at the top level and one level of nesting (e.g. a
+  // future `log.info({ result: { value } })`) — it is not a blanket
+  // guarantee against every possible shape. Authors still need to not log
+  // full wire/candidate objects; this is a backstop for the common cases,
+  // not a substitute for that discipline.
+  const app = Fastify({
+    logger: {
+      level: process.env.LOG_LEVEL ?? 'info',
+      redact: [
+        'req.url',
+        'value', 'color', 'guessedValue', 'wireValue', 'wireColor',
+        'nearWinValue', 'nearWinColor', 'soloCutValue', 'soloCutColor',
+        '*.value', '*.color', '*.guessedValue', '*.wireValue', '*.wireColor',
+        '*.nearWinValue', '*.nearWinColor', '*.soloCutValue', '*.soloCutColor',
+      ],
+    },
+    // #264/#279 — `trustProxy: true` was wrong: Fastify's `request.ip`
+    // getter (lib/request.js) with `true` trusts every entry in
+    // X-Forwarded-For and returns the FIRST (leftmost) one, which is
+    // exactly the entry a caller supplies themselves, unmodified, if
+    // nothing downstream strips it — toucan demonstrated live against the
+    // deployed environment that changing the header resets the rate-limit
+    // quota completely, so `true` made the limiter trust the one value an
+    // attacker fully controls.
+    //
+    // `trustProxy: 1` trusts exactly one hop: Fastify counts inward from
+    // `request.socket.remoteAddress` (always trusted, hop 0) and returns
+    // the address at the boundary once N (here 1) additional hops have been
+    // walked — i.e. the rightmost X-Forwarded-For entry. The open question
+    // this doesn't fully resolve: Render's own docs describe TWO layers in
+    // front of the app (Cloudflare's edge, then Render's load balancer —
+    // render.com/articles/how-render-handles-ddos-attacks), and if both
+    // independently append to XFF, the real client IP would be the
+    // SECOND-from-right entry, needing `trustProxy: 2`, not 1. Whether
+    // Render's LB actually appends its own hop distinctly from Cloudflare's,
+    // or passes Cloudflare's XFF through unmodified, isn't settled by
+    // public docs — see the write-up on #278/#264 for the sources checked
+    // and why 1 is being shipped now regardless (it fully closes the
+    // caller-controlled-leftmost-entry spoof either way; the open question
+    // is only whether it resolves to the exact client IP or a shared
+    // Cloudflare-edge IP one hop out from it — a precision gap, not a
+    // reopened spoof).
+    //
+    // The option is the one-hop predicate from ./trust-proxy.ts rather than the
+    // number 1: Fastify >= 5.12 makes a numeric value fail closed (see there);
+    // the predicate keeps the exact pre-5.12 `trustProxy: 1` semantics.
+    //
+    // Nothing sits between a local dev server and its caller, so this is a
+    // no-op locally either way.
+    trustProxy: TRUST_PROXY_ONE_HOP,
+  });
 
   const allowedOrigins = process.env.CORS_ORIGINS
     ? process.env.CORS_ORIGINS.split(',')
@@ -41,23 +179,63 @@ export async function buildApp() {
   });
   await app.register(websocket, { options: { maxPayload: 4096 } });
 
+  // Shared-secret gate — the first of the two #252 mechanisms. Runs before
+  // every route handler except the liveness probes. Accepts the secret as
+  // either the `x-api-key` header (plain HTTP fetches) or an `apiKey` query
+  // param (the WS upgrade — browsers can't set custom headers on that
+  // handshake, so it rides the URL the same way profileId/name already do).
+  app.addHook('preHandler', async (request, reply) => {
+    if (!apiAccessKey) return;
+    if (request.url.startsWith('/health')) return;
+    const headerKey = request.headers['x-api-key'];
+    const queryKey = (request.query as Record<string, unknown> | undefined)?.apiKey;
+    const provided = typeof headerKey === 'string' ? headerKey : typeof queryKey === 'string' ? queryKey : null;
+    if (provided === null || !secretsMatch(provided, apiAccessKey)) {
+      return reply.status(401).send({ error: 'Unauthorized' });
+    }
+  });
+
   app.get('/health', async () => ({ status: 'ok' }));
   app.get('/healthz', async () => ({ status: 'ok' }));
 
-  app.post('/games', async (request, reply) => {
-    const { playerName } = request.body as { playerName: string };
-    if (!playerName || typeof playerName !== 'string') {
-      return reply.status(400).send({ error: 'playerName is required' });
-    }
-    return reply.status(501).send({ error: 'Use WebSocket to create games' });
-  });
+  // #481 — lets a post-deploy check ask "which commit is actually running
+  // right now," the one thing no static build check can answer. Render
+  // injects RENDER_GIT_COMMIT into every service automatically (no build
+  // step or manual wiring needed); null locally/on any host that isn't
+  // Render, which is expected and not an error. Deliberately NOT exempted
+  // from the #252 preHandler gate above like /health is — this is
+  // diagnostic-per-deploy information, not a liveness probe a platform
+  // needs to reach unauthenticated.
+  app.get('/version', async () => ({ commit: process.env.RENDER_GIT_COMMIT ?? null }));
 
-  app.post('/profiles', async (request, reply) => {
+  // #264 — 20 requests/minute per IP by default, overridable via env for
+  // whoever ends up tuning it against real traffic. Checked as its own
+  // preHandler, before the route body below ever reads `name` or touches
+  // profileAllowlist: whether a request gets 429'd depends only on how many
+  // requests this IP has made, never on what name it sent, so the limiter
+  // can't become a second oracle layered on top of the one #264 is about.
+  const profilesRateLimitMax = Number(process.env.PROFILES_RATE_LIMIT_MAX ?? 20);
+  const profilesRateLimitWindowMs = Number(process.env.PROFILES_RATE_LIMIT_WINDOW_MS ?? 60_000);
+  const allowProfilesRequest = createRateLimiter(profilesRateLimitMax, profilesRateLimitWindowMs);
+
+  app.post('/profiles', {
+    preHandler: async (request, reply) => {
+      if (!allowProfilesRequest(request.ip)) {
+        return reply.status(429).send({ error: 'Too many requests' });
+      }
+    },
+  }, async (request, reply) => {
     const { name } = request.body as { name: string };
     if (!name || typeof name !== 'string' || name.trim().length === 0 || name.trim().length > 20) {
       return reply.status(400).send({ error: 'name is required (1-20 chars)' });
     }
     const trimmed = name.trim();
+    // #252 — invite-only: a shared secret alone doesn't stop anyone holding
+    // it from minting or claiming an arbitrary name, so this checks the
+    // allow-list before either branch of find-or-create, not just create.
+    if (profileAllowlist && !profileAllowlist.has(trimmed.toLowerCase())) {
+      return reply.status(403).send({ error: 'This name is not on the invite list' });
+    }
     try {
       const existing = await profilesDb.getProfileByName(trimmed);
       if (existing) {
@@ -71,7 +249,22 @@ export async function buildApp() {
     }
   });
 
-  app.get<{ Params: { id: string } }>('/profiles/:id', async (request, reply) => {
+  // #194/#222 — the caller must be signed in as the profile named in the URL.
+  async function requireOwnProfile(request: FastifyRequest, reply: FastifyReply) {
+    const { profileId, name } = request.query as { profileId?: string; name?: string };
+    const user = await authenticateProfile(profileId, name);
+    if (!user) {
+      return reply.status(401).send({ error: 'Authentication required' });
+    }
+    if (user.profileId !== (request.params as { id: string }).id) {
+      return reply.status(403).send({ error: 'Forbidden' });
+    }
+  }
+
+  // #194 — own-profile only: a profile's {id, name} composes with #189's
+  // un-gated mission-outcomes route into a profile-enumeration + history-leak
+  // path once a profileId is known by any means, so this can't stay open.
+  app.get<{ Params: { id: string }; Querystring: { profileId?: string; name?: string } }>('/profiles/:id', { preHandler: requireOwnProfile }, async (request, reply) => {
     try {
       const profile = await profilesDb.getProfileById(request.params.id);
       if (!profile) {
@@ -84,12 +277,45 @@ export async function buildApp() {
     }
   });
 
-  app.get<{ Params: { joinCode: string } }>('/games/:joinCode', async (request, reply) => {
+  // #170 — per-profile mission outcomes for the home-screen indicators.
+  // Missions absent from the array were never played.
+  // #222 — own-profile only, same #194 pattern: this route was the exact
+  // history-leak the #194 comment on /profiles/:id above warned would
+  // compose with an un-gated mission-outcomes endpoint — it just hadn't
+  // been closed yet. IMPORTANT: the client's useMissionOutcomes call must
+  // ship credentialed (profileId/name query params) in the same window as
+  // this gate, or the mission-unlock picker breaks for everyone — see #222.
+  app.get<{ Params: { id: string }; Querystring: { profileId?: string; name?: string } }>('/profiles/:id/mission-outcomes', { preHandler: requireOwnProfile }, async (request, reply) => {
+    try {
+      const profile = await profilesDb.getProfileById(request.params.id);
+      if (!profile) {
+        return reply.status(404).send({ error: 'Profile not found' });
+      }
+      const outcomes = await outcomesDb.getMissionOutcomesByProfileId(profile.id);
+      return { outcomes };
+    } catch (err) {
+      app.log.error({ err }, '[GET /profiles/:id/mission-outcomes] DB error');
+      return reply.status(500).send({ error: 'Internal server error' });
+    }
+  });
+
+  // #194 — seated-player-in-that-game only: returns mission/detonator state
+  // and every seated player's id/name/seatOrder, which was a full identity +
+  // live-progress leak to anyone with a join code, no session required.
+  app.get<{ Params: { joinCode: string }; Querystring: { profileId?: string; name?: string } }>('/games/:joinCode', async (request, reply) => {
+    const user = await authenticateProfile(request.query.profileId, request.query.name);
+    if (!user) {
+      return reply.status(401).send({ error: 'Authentication required' });
+    }
     const { joinCode } = request.params;
     try {
       const game = await gamesDb.getGameByJoinCode(joinCode);
       if (!game) {
         return reply.status(404).send({ error: 'Game not found' });
+      }
+      const seatedProfileIds = await playersDb.getPlayerProfileIdsByGameId(game.id);
+      if (!seatedProfileIds.includes(user.profileId)) {
+        return reply.status(403).send({ error: 'Forbidden' });
       }
       const players = await playersDb.getPlayersByGameId(game.id);
       return { game, players };
@@ -114,13 +340,17 @@ export async function buildApp() {
       await handleMessage(socket, raw.toString(), app.log);
     });
 
-    socket.on('close', () => {
-      removeConnection(socket);
+    // #431/#446 — a disconnect arms a deferred leave rather than performing
+    // one immediately (see handleDisconnect's doc comment): this session's
+    // own reconnects (a reload, a seat switch) must not read as leaving.
+    // Reconnect and grace expiry take their place in the same room queue.
+    socket.on('close', (code: number) => {
+      handleDisconnect(socket, code, app.log);
     });
 
     socket.on('error', (err: Error) => {
       app.log.error(err, 'WebSocket error');
-      removeConnection(socket);
+      handleDisconnect(socket, undefined, app.log);
     });
 
     try {
@@ -131,28 +361,51 @@ export async function buildApp() {
         return;
       }
 
+      if (socket.readyState !== 1) return;
       setAuthenticatedUser(socket, user);
-
-      // Reconnect: re-register socket if this profile has an active player in a game
+      const attempt = beginReconnect(user.profileId);
+      socket.once('close', attempt.finish);
+      socket.once('error', attempt.finish);
+      const current = () => attempt.current() && socket.readyState === 1 && getAuthenticatedUser(socket) === user;
       try {
-        const player = await playersDb.getActivePlayerByProfileId(user.profileId);
-        if (player) {
-          const game = await gamesDb.getGameById(player.gameId);
-          if (game) {
+        const player = await reconnectRead(current, () => playersDb.getActivePlayerByProfileId(user.profileId));
+        if (player && current()) {
+          const reconnecting = hasPendingLeave(player.id);
+          await inRoomOrder(player.gameId, async () => {
+            // A queued leave may have committed while the upgrade was waiting.
+            const game = await reconnectRead(current, async () => {
+              const fresh = await gamesDb.getGameById(player.gameId);
+              if (!fresh) return null;
+              const seated = await playersDb.getPlayerById(player.id);
+              return seated?.gameId === fresh.id ? fresh : null;
+            });
+            if (!game || !current()) return;
+            const wasPending = cancelPendingLeave(player.id);
             registerConnection(socket, player.id, game.id);
-            const players = await playersDb.getPlayersByGameId(game.id);
-            await broadcastGameState(game.id, game, players);
-          }
+            app.log.info({ gameId: game.id, playerId: player.id }, '[WS /ws] player reconnected');
+            if (wasPending || reconnecting) {
+              const reconnectedNotice: ServerMessage = { type: 'player_reconnected', playerId: player.id };
+              broadcastToGame(game.id, reconnectedNotice);
+            }
+            await publishGameState(game.id, game);
+          });
         }
-      } catch (err) {
-        app.log.error({ err }, '[WS /ws] reconnect lookup error');
+        if (!current()) {
+          if (socket.readyState === 1) socket.close(1000, 'Superseded connection');
+          return;
+        }
+      } finally {
+        socket.off('close', attempt.finish);
+        socket.off('error', attempt.finish);
+        attempt.finish();
       }
 
       // Auth and reconnect complete — replay buffered messages in order
-      authComplete = true;
       for (const buffered of pendingMessages) {
         await handleMessage(socket, buffered.toString(), app.log);
       }
+      pendingMessages.length = 0;
+      authComplete = true;
     } catch (err) {
       app.log.error({ err }, '[WS /ws] upgrade error');
       socket.close(4000, 'Internal error');
@@ -160,247 +413,7 @@ export async function buildApp() {
   });
 
   if (process.env.ENABLE_DEV_SEED === 'true' && process.env.NODE_ENV !== 'production') {
-    app.post('/dev/advance-turn', async (request, reply) => {
-      try {
-        const { joinCode } = request.body as { joinCode?: string };
-        if (!joinCode) return reply.status(400).send({ error: 'joinCode is required' });
-
-        const game = await gamesDb.getGameByJoinCode(joinCode);
-        if (!game) return reply.status(404).send({ error: 'Game not found' });
-        if (game.status !== 'active') return reply.status(400).send({ error: 'Game is not active' });
-
-        const updatedGame = await engine.advanceTurn(game.id);
-        const players = await playersDb.getPlayersByGameId(game.id);
-        await broadcastGameState(game.id, updatedGame, players);
-
-        const currentPlayer = players.find(p => p.id === updatedGame.currentTurnPlayerId);
-        return { currentTurnPlayerId: updatedGame.currentTurnPlayerId, playerName: currentPlayer?.name ?? '' };
-      } catch (err) {
-        app.log.error({ err }, '[POST /dev/advance-turn] error');
-        return reply.status(500).send({ error: 'Failed to advance turn' });
-      }
-    });
-
-    const parseMissionParam = (body: unknown): number | { error: string } => {
-      const rawMission = (body as Record<string, unknown> | null ?? {}).mission;
-      if (rawMission === undefined) return 1;
-      if (typeof rawMission !== 'number' || !Number.isInteger(rawMission) || rawMission < 1 || rawMission > 8) {
-        return { error: 'mission must be an integer between 1 and 8' };
-      }
-      return rawMission;
-    };
-
-    const getOrCreateProfile = async (name: string) => {
-      const existing = await profilesDb.getProfileByName(name);
-      return existing ?? await profilesDb.createProfile(name);
-    };
-
-    const seedDevGame = async (mission: number, options: { completeSetup: boolean }) => {
-      const devProfile = await getOrCreateProfile('Dev');
-      const { game, player } = await engine.createGame('Dev', devProfile.id);
-
-      const aliceProfile = await getOrCreateProfile('Alice');
-      const bobProfile = await getOrCreateProfile('Bob');
-      const carolProfile = await getOrCreateProfile('Carol');
-      const { player: alice } = await engine.joinGame(game.joinCode, 'Alice', aliceProfile.id);
-      const { player: bob } = await engine.joinGame(game.joinCode, 'Bob', bobProfile.id);
-      const { player: carol } = await engine.joinGame(game.joinCode, 'Carol', carolProfile.id);
-
-      // startGame now requires every player to have readied up in the lobby;
-      // dev seeding skips the real ready flow, so ready everyone up here.
-      for (const p of [player, alice, bob, carol]) {
-        await engine.executePlayerReady(game.id, p.id);
-      }
-
-      await engine.startGame(game.id, player.id, mission);
-      if (options.completeSetup) {
-        await engine.completeSetup(game.id);
-        // Auto-generate info tokens for each player's wires so dev games start with full knowledge
-        const gamePlayers = await playersDb.getPlayersByGameId(game.id);
-        for (const p of gamePlayers) {
-          const wires = await wiresDb.getWiresByPlayerId(p.id);
-          for (const wire of wires) {
-            if (wire.value !== null) {
-              await tokensDb.createInfoToken(game.id, wire.id, wire.value);
-            }
-          }
-        }
-      }
-      return {
-        joinCode: game.joinCode,
-        profileId: devProfile.id,
-        playerName: 'Dev',
-        mission,
-        // Real profileIds for every dev-seeded player, so a dev-mode client can connect via
-        // the standard WS auth (profileId + name) as any seat, not just the creator. Bounded
-        // strictly to the Alice/Bob/Carol/Dev rows this seed call itself creates/reuses.
-        players: [
-          { name: 'Dev', profileId: devProfile.id },
-          { name: 'Alice', profileId: aliceProfile.id },
-          { name: 'Bob', profileId: bobProfile.id },
-          { name: 'Carol', profileId: carolProfile.id },
-        ],
-      };
-    };
-
-    // Lands the seeded game at the START of the real opening flow (lobby
-    // readied + started, captain's turn, no tokens placed) — drivable
-    // seat-by-seat through the seat switcher, same as a real game would be.
-    // Use POST /dev/reveal-all-tokens to fast-forward an existing seeded
-    // game to the old all-tokens/active state on demand.
-    app.post('/dev/seed', async (request, reply) => {
-      try {
-        const mission = parseMissionParam(request.body);
-        if (typeof mission === 'object') return reply.status(400).send(mission);
-
-        const result = await seedDevGame(mission, { completeSetup: false });
-        return result;
-      } catch (err) {
-        app.log.error({ err }, '[POST /dev/seed] error');
-        return reply.status(500).send({ error: 'Seed failed' });
-      }
-    });
-
-    // Positions a freshly-seeded active game one correct solo cut from
-    // victory: finds a same-value, same-color hidden wire pair (never red —
-    // solo cutting a red pair isn't the intended win path, and every mission
-    // config guarantees a blue group to pick from instead), reassigns both
-    // wires to the Dev player, cuts every other hidden wire, and hands Dev
-    // the turn. Lets E2E/manual testing exercise the win flow (checklist
-    // item 7) via a single real solo_cut instead of an unverified
-    // multi-identity turn-ordered solver.
-    const positionNearWin = async (gameId: string, devPlayerId: string): Promise<{ value: string; color: string }> => {
-      const wires = await wiresDb.getWiresByGameId(gameId);
-      const hiddenByKey = new Map<string, typeof wires>();
-      for (const w of wires) {
-        if (w.status !== 'hidden') continue;
-        const key = `${w.color}:${w.value}`;
-        const group = hiddenByKey.get(key) ?? [];
-        group.push(w);
-        hiddenByKey.set(key, group);
-      }
-
-      const pair = [...hiddenByKey.entries()]
-        .filter(([key, group]) => !key.startsWith('red:') && group.length >= 2)
-        .sort(([a], [b]) => a.localeCompare(b))[0]?.[1];
-      if (!pair) throw new Error(`No matching non-red wire pair available to seed a near-win for this mission`);
-      const [wireA, wireB] = pair;
-
-      const devWires = await wiresDb.getWiresByPlayerId(devPlayerId);
-      const nextRackPosition = Math.max(0, ...devWires.map(w => w.rackPosition)) + 1;
-      await wiresDb.updateWirePlayer(wireA.id, devPlayerId, nextRackPosition);
-      await wiresDb.updateWirePlayer(wireB.id, devPlayerId, nextRackPosition + 1);
-
-      for (const w of wires) {
-        if (w.id === wireA.id || w.id === wireB.id) continue;
-        if (w.status === 'hidden') {
-          await wiresDb.updateWireStatus(w.id, 'cut');
-        }
-      }
-
-      await gamesDb.updateCurrentTurn(gameId, devPlayerId);
-
-      return { value: wireA.value!, color: wireA.color };
-    };
-
-    app.post('/dev/seed-near-win', async (request, reply) => {
-      try {
-        const mission = parseMissionParam(request.body);
-        if (typeof mission === 'object') return reply.status(400).send(mission);
-
-        const result = await seedDevGame(mission, { completeSetup: true });
-        const game = await gamesDb.getGameByJoinCode(result.joinCode);
-        if (!game) throw new Error('Seeded game not found');
-        const players = await playersDb.getPlayersByGameId(game.id);
-        const devPlayer = players.find(p => p.name === 'Dev');
-        if (!devPlayer) throw new Error('Dev player not found in seeded game');
-
-        const nearWin = await positionNearWin(game.id, devPlayer.id);
-
-        return { ...result, nearWinValue: nearWin.value, nearWinColor: nearWin.color };
-      } catch (err) {
-        app.log.error({ err }, '[POST /dev/seed-near-win] error');
-        return reply.status(500).send({ error: 'Seed failed' });
-      }
-    });
-
-    app.post('/dev/cleanup', async (request, reply) => {
-      try {
-        const { joinCode } = request.body as { joinCode?: string };
-        if (!joinCode) return reply.status(400).send({ error: 'joinCode is required' });
-
-        const game = await gamesDb.getGameByJoinCode(joinCode);
-        if (!game) return reply.status(404).send({ error: 'Game not found' });
-
-        await gamesDb.deleteGame(game.id);
-        return { deleted: true, joinCode };
-      } catch (err) {
-        app.log.error({ err }, '[POST /dev/cleanup] error');
-        return reply.status(500).send({ error: 'Cleanup failed' });
-      }
-    });
-
-    // Fast-forwards an existing dev-seeded game to full-knowledge omniscience
-    // on demand: completes any remaining opening-token placement (via the
-    // same dev-only completeSetup helper /dev/seed used to run inline) and
-    // backfills an info token for every wire that doesn't already have one
-    // (skips wires a real action already tokened/revealed, so it's safe to
-    // call mid-game too, not just right after seeding).
-    app.post('/dev/reveal-all-tokens', async (request, reply) => {
-      try {
-        const { joinCode } = request.body as { joinCode?: string };
-        if (!joinCode) return reply.status(400).send({ error: 'joinCode is required' });
-
-        const game = await gamesDb.getGameByJoinCode(joinCode);
-        if (!game) return reply.status(404).send({ error: 'Game not found' });
-        if (game.status !== 'setup' && game.status !== 'active') {
-          return reply.status(400).send({ error: `Cannot reveal tokens for a game in '${game.status}' status` });
-        }
-
-        let updatedGame = game;
-        if (game.status === 'setup') {
-          updatedGame = await engine.completeSetup(game.id);
-        }
-
-        const [wires, existingTokens, players] = await Promise.all([
-          wiresDb.getWiresByGameId(game.id),
-          tokensDb.getInfoTokensByGameId(game.id),
-          playersDb.getPlayersByGameId(game.id),
-        ]);
-        const wiresWithTokens = new Set(existingTokens.map(t => t.wireId));
-
-        let created = 0;
-        for (const wire of wires) {
-          if (wire.value === null || wiresWithTokens.has(wire.id)) continue;
-          await tokensDb.createInfoToken(game.id, wire.id, wire.value);
-          created += 1;
-        }
-
-        await broadcastGameState(game.id, updatedGame, players);
-
-        return { joinCode, tokensCreated: created, game: updatedGame };
-      } catch (err) {
-        app.log.error({ err }, '[POST /dev/reveal-all-tokens] error');
-        return reply.status(500).send({ error: 'Reveal failed' });
-      }
-    });
-
-    // Schema-currency check (#141) — reports whether every migration
-    // db/migrate.ts knows about has actually been applied to the DB this
-    // server instance is talking to. Wired into the post-deploy staging
-    // smoke check so drift (like #140's 6-week-stale staging incident) is
-    // caught within one scheduled run instead of waiting for a human to
-    // hit a missing column live. Dev-gated like every other /dev/* route —
-    // prod is exempt per the #122 pattern (this never runs there).
-    app.get('/dev/migrations-status', async (_request, reply) => {
-      try {
-        const status = await getMigrationsStatus();
-        return status;
-      } catch (err) {
-        app.log.error({ err }, '[GET /dev/migrations-status] error');
-        return reply.status(500).send({ error: 'Migrations status check failed' });
-      }
-    });
+    registerDevRoutes(app);
   }
 
   return app;

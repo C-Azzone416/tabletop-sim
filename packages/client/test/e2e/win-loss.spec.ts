@@ -4,6 +4,7 @@ import {
   seedNearWinGame,
   cleanupGame,
   gameUrl,
+  gameUrlWithSeats,
   findOpponentHiddenWireByColor,
   findLocalDuplicateValuePair,
   type SeedResult,
@@ -50,7 +51,7 @@ test("mission loss condition: wrong dual cut guess on a red wire shows Mission F
     await expect(page.getByText("Your turn — choose an action")).toBeVisible({
       timeout: 10_000,
     });
-    redWire = await findOpponentHiddenWireByColor(page, ["Alice", "Bob", "Carol"], "red");
+    redWire = await findOpponentHiddenWireByColor(page, browser, seed, ["Alice", "Bob", "Carol"], "red");
   }
 
   if (!seed) throw new Error("Failed to seed game");
@@ -64,19 +65,17 @@ test("mission loss condition: wrong dual cut guess on a red wire shows Mission F
     return;
   }
 
-  const targetProfile = seed.players.find((p) => p.name === redWire!.ownerName);
-  if (!targetProfile) {
-    await cleanupGame(seed.joinCode);
-    throw new Error(`No seeded profile found for ${redWire.ownerName}`);
-  }
-
-  const targetContext = await browser.newContext();
-  const targetPage = await targetContext.newPage();
+  // #431 — findOpponentHiddenWireByColor's own peek connection IS the
+  // target's live identity now (see its doc comment): reconnecting a
+  // second context as the same profile would just find them evicted, since
+  // closing the peek connection is what deletes a non-host player under
+  // #431's disconnect-as-leave behavior. Reuse it rather than opening a
+  // fresh targetContext/targetPage. cleanup() closes every context the
+  // helper opened (including non-matching candidates it had to keep alive
+  // — see its doc comment), not just this one.
+  const targetPage = redWire.ownPage;
 
   try {
-    await targetPage.goto(
-      gameUrl({ ...seed, profileId: targetProfile.profileId, playerName: targetProfile.name }),
-    );
     await expect(targetPage.locator('[data-testid="player-rack"]')).toHaveCount(4, {
       timeout: 10_000,
     });
@@ -99,7 +98,7 @@ test("mission loss condition: wrong dual cut guess on a red wire shows Mission F
     await expect(page.getByText("Mission Failed")).toBeVisible({ timeout: 10_000 });
     await expect(targetPage.getByText("Mission Failed")).toBeVisible({ timeout: 10_000 });
   } finally {
-    await targetContext.close();
+    await redWire.cleanup();
     await cleanupGame(seed.joinCode);
   }
 });
@@ -121,7 +120,11 @@ test("mission win condition: all safe wires cleared shows Mission Complete overl
 }) => {
   const seed = await seedNearWinGame(1);
   try {
-    await page.goto(gameUrl(seed));
+    // gameUrlWithSeats (not gameUrl): the #171 regression below needs the
+    // DevPanel seat switcher populated, which only happens via the
+    // seatOptions query param. Safe here — the game loads already active,
+    // so the #149 setup→active auto-seat-follow never fires.
+    await page.goto(gameUrlWithSeats(seed));
     await expect(page.getByText("Your turn — choose an action")).toBeVisible({
       timeout: 10_000,
     });
@@ -135,13 +138,24 @@ test("mission win condition: all safe wires cleared shows Mission Complete overl
 
     await page.getByRole("button", { name: "Solo Cut" }).click();
     await dup.wires[0].click();
-    await dup.wires[1].click();
 
     const confirmBtn = page.getByRole("button", { name: "Confirm Solo Cut" });
     await expect(confirmBtn).toBeEnabled({ timeout: 5_000 });
     await confirmBtn.click();
 
     await expect(page.getByText("Mission Complete!")).toBeVisible({ timeout: 10_000 });
+
+    // #171 regression: the dev panel must stay clickable while the game-over
+    // overlay's full-screen backdrop is up (it used to sit underneath at
+    // z-40 vs z-50, so these clicks would fail on pointer interception).
+    // Switching to a non-captain seat is the exact flow Caroline was blocked
+    // on — the reconnect-as-Alice round trip should land on the overlay's
+    // waiting state instead of the captain's mission controls.
+    await page.getByRole("button", { name: /Open dev tools/ }).click();
+    await page.getByRole("button", { name: "Alice", exact: true }).click();
+    await expect(
+      page.getByText("Waiting for the captain to choose the next mission..."),
+    ).toBeVisible({ timeout: 10_000 });
   } finally {
     await cleanupGame(seed.joinCode);
   }
@@ -175,7 +189,6 @@ test("continue playing: captain wins then starts the next mission, same join cod
 
     await page.getByRole("button", { name: "Solo Cut" }).click();
     await dup.wires[0].click();
-    await dup.wires[1].click();
     await page.getByRole("button", { name: "Confirm Solo Cut" }).click();
     await expect(page.getByText("Mission Complete!")).toBeVisible({ timeout: 10_000 });
 
@@ -191,3 +204,28 @@ test("continue playing: captain wins then starts the next mission, same join cod
     await cleanupGame(seed.joinCode);
   }
 });
+
+// ── Test: Missions 3 to 8 can be won (#190, #265) ─────────────────────────
+//
+// Each of them deals one yellow wire, and 5 to 8 a red one that is never cut.
+
+for (const mission of [3, 4, 5, 6, 7, 8]) {
+  test(`Given only the yellow wire is left to cut in mission ${mission}, When its holder solo cuts it, Then the mission is won`, async ({
+    page,
+  }) => {
+    const seed = await seedNearWinGame(mission, { color: "yellow" });
+    try {
+      await page.goto(gameUrl(seed));
+      await page.getByRole("button", { name: "Solo Cut" }).click();
+      const left = page.locator('button[data-wire-status="hidden"]');
+      await page.locator('button[data-wire-status="hidden"][data-wire-color="yellow"]').click();
+      await expect(page.getByText("Cut your yellow wire.")).toBeVisible();
+      await page.getByRole("button", { name: "Confirm Solo Cut" }).click();
+
+      await expect(page.getByText("Mission Complete!")).toBeVisible({ timeout: 10_000 });
+      await expect(left).toHaveCount(mission >= 5 ? 1 : 0);
+    } finally {
+      await cleanupGame(seed.joinCode);
+    }
+  });
+}

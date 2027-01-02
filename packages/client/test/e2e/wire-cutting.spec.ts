@@ -1,52 +1,49 @@
 import { test, expect } from "@playwright/test";
 import {
   seedGame,
+  seedSoloCutLegalGame,
   cleanupGame,
   gameUrl,
-  findLocalDuplicateValuePair,
-  type SeedResult,
 } from "./helpers";
 
 // ── Test: Solo cut — safe outcome ──────────────────────────────────────────
 //
-// Solo Cut requires selecting 2 wires from the LOCAL player's own rack that
-// share the same value (GameBoard.soloCutMatchStatus / ActionPanel gate
-// "Confirm Solo Cut" behind status === "valid"). /dev/seed deals wires
-// randomly per call (wire-dealer.ts shuffles the full deck), so this test
-// retries a handful of seeds until Dev's own rack happens to contain a
-// duplicate-value pair rather than assuming one exists.
+// Picking one wire picks every wire it covers (#265). /dev/seed-solo-cut-legal
+// deterministically reassigns all 4 copies of one value to Dev server-side
+// (mission 1 splits each value's 4 copies across 4 players, so a random
+// /dev/seed deal gives this by chance with <1% probability), replacing the
+// old 5-attempt retry+skip loop that mostly skipped instead of exercising
+// the scenario.
 
-test("solo cut on two matching-value wires succeeds and cuts both wires", async ({
+test("solo cut on one of four matching wires cuts all four", async ({
   page,
 }) => {
-  let seed: SeedResult | null = null;
-  let dup: Awaited<ReturnType<typeof findLocalDuplicateValuePair>> = null;
-
-  for (let attempt = 0; attempt < 5 && !dup; attempt++) {
-    if (seed) await cleanupGame(seed.joinCode);
-    seed = await seedGame(1);
-    await page.goto(gameUrl(seed));
-    await expect(page.getByText("Your turn — choose an action")).toBeVisible({
-      timeout: 10_000,
-    });
-    dup = await findLocalDuplicateValuePair(page);
-  }
-
-  if (!seed) throw new Error("Failed to seed game");
-
-  if (!dup) {
-    await cleanupGame(seed.joinCode);
-    test.skip(
-      true,
-      "Could not find a duplicate-value wire pair in Dev's own rack across 5 random /dev/seed deals — rare but possible given mission 1's 6-values-in-6-wires distribution",
-    );
-    return;
-  }
+  const seed = await seedSoloCutLegalGame(1);
+  await page.goto(gameUrl(seed));
+  await expect(page.getByText("Your turn — choose an action")).toBeVisible({
+    timeout: 10_000,
+  });
 
   try {
+    // No [data-wire-status="hidden"] in the selector itself: Playwright
+    // locators re-evaluate their selector on every action, so a status
+    // baked into the query would stop matching wireA/wireB the instant the
+    // solo cut flips them to "cut" below, breaking the toBeDisabled/
+    // data-wire-status assertions after that point (status here is only a
+    // startup sanity check, done via a fresh query, not embedded in the
+    // Locator we keep using).
+    const rack = page.locator('[data-testid="player-rack"]').first();
+    const matchingWires = rack
+      .locator('button[data-wire-position]')
+      .filter({ hasText: new RegExp(`^${seed.soloCutValue}$`) });
+    await expect(matchingWires).toHaveCount(4, { timeout: 10_000 });
+    await expect(
+      rack.locator('button[data-wire-position][data-wire-status="hidden"]').filter({ hasText: new RegExp(`^${seed.soloCutValue}$`) }),
+    ).toHaveCount(4);
+
     await page.getByRole("button", { name: "Solo Cut" }).click();
-    await dup.wires[0].click();
-    await dup.wires[1].click();
+    await matchingWires.nth(1).click();
+    for (const wire of await matchingWires.all()) await expect(wire).toHaveAttribute("aria-pressed", "true");
 
     const confirmBtn = page.getByRole("button", { name: "Confirm Solo Cut" });
     await expect(confirmBtn).toBeEnabled({ timeout: 5_000 });
@@ -58,38 +55,75 @@ test("solo cut on two matching-value wires succeeds and cuts both wires", async 
 
     // Cut wires render disabled (Wire.tsx: disabled={!onSelect || isCut})
     // and expose data-wire-status="cut".
-    await expect(dup.wires[0]).toBeDisabled({ timeout: 5_000 });
-    await expect(dup.wires[1]).toBeDisabled();
-    await expect(dup.wires[0]).toHaveAttribute("data-wire-status", "cut");
-    await expect(dup.wires[1]).toHaveAttribute("data-wire-status", "cut");
+    for (const wire of await matchingWires.all()) {
+      await expect(wire).toHaveAttribute("data-wire-status", "cut", { timeout: 5_000 });
+      await expect(wire).toBeDisabled();
+    }
   } finally {
     await cleanupGame(seed.joinCode);
   }
 });
 
-// ── Test: Solo cut — wrong/loss outcome (BLOCKED) ──────────────────────────
+// ── Test: Solo cut — validation shows live for everyone (#254) ─────────────
 //
-// Not implementable against the current client: the Solo Cut UI only enables
-// "Confirm Solo Cut" once the two selected wires already share a value
-// (packages/client/app/components/ActionPanel.tsx — disabled={soloCutMatchStatus
-// !== "valid"}; packages/client/app/components/GameBoard.tsx —
-// soloCutMatchStatus()). A player's own hidden wire values are always visible
-// to them (state-broadcaster.ts's buildPlayerView only redacts OTHER players'
-// hidden wires), so any value submittable via the UI is guaranteed to match
-// at least the selected wire itself. Server-side, executeSoloCut
-// (packages/server/src/engine/game-engine.ts) treats
-// matchingWires.length > 0 as success — so that value will always resolve
-// "success", never a wrong/loss outcome. This matches the existing unit test
-// packages/client/test/GameBoard.test.tsx "solo_cut: selecting 2 mismatched
-// wires shows error and disables confirm", which shows mismatched selections
-// are blocked before they ever reach the server. Testing a genuine solo-cut
-// failure would need either a UI change (e.g. a free-text value guess) or a
-// dedicated dev endpoint that seeds a hand with a stale duplicate — flagging
-// for product/backend rather than guessing at an implementation.
+// A solo cut used to send only the turn result, so the "Validated" list
+// stayed stale until a reload or the next dual cut.
+
+test("Given two players at the table, When one solo cuts a number, Then both see it validated without a reload", async ({
+  page,
+  browser,
+}) => {
+  const seed = await seedSoloCutLegalGame(1);
+  const other = seed.players.find((p) => p.profileId !== seed.profileId)!;
+  const otherContext = await browser.newContext();
+  const otherPage = await otherContext.newPage();
+
+  try {
+    await page.goto(gameUrl(seed));
+    await otherPage.goto(gameUrl({ ...seed, profileId: other.profileId, playerName: other.name }));
+    const slots = [page, otherPage].map((p) => p.getByTitle(`blue ${seed.soloCutValue}`, { exact: true }));
+    for (const slot of slots) await expect(slot).toHaveClass(/bg-game-table/, { timeout: 10_000 });
+
+    const matching = page
+      .locator('[data-testid="player-rack"]')
+      .first()
+      .locator("button[data-wire-position]")
+      .filter({ hasText: new RegExp(`^${seed.soloCutValue}$`) });
+    await page.getByRole("button", { name: "Solo Cut" }).click();
+    await matching.nth(0).click();
+    await page.getByRole("button", { name: "Confirm Solo Cut" }).click();
+
+    for (const slot of slots) await expect(slot).toHaveClass(/bg-p4/, { timeout: 5_000 });
+  } finally {
+    await otherContext.close();
+    await cleanupGame(seed.joinCode);
+  }
+});
+
+// ── Test: Solo cut — refused while someone else holds more (#150) ─────────
 //
-// Checklist item 4 ("wrong/loss outcome coverage") is now satisfied instead
-// by dual-cut.spec.ts's "target denies a wrong guess" test, per the
-// 2026-07-22 23:14 turn-structure ruling (#decisions) reframing the wrong-
-// outcome path around dual_cut's deny flow rather than solo_cut, which
-// remains structurally unreachable for this specific case.
-test.skip("solo cut with a wrong/no-match value advances the detonator", () => {});
+// The screen can't see other hands, so only the server can refuse this.
+
+test("Given someone else holds more of a number, When it is solo cut, Then the refusal is shown and the turn is kept", async ({
+  page,
+}) => {
+  const seed = await seedGame(1);
+  try {
+    await page.goto(gameUrl(seed));
+    const own = page.locator('[data-testid="player-rack"]').first().locator("button[data-wire-position]");
+    await expect(own).toHaveCount(6, { timeout: 10_000 });
+    // Six wires can't be all four of every number on the rack.
+    const values = await own.evaluateAll((wires) => wires.map((w) => w.getAttribute("data-wire-value")));
+    const index = values.findIndex((v) => values.filter((other) => other === v).length < 4);
+
+    await page.getByRole("button", { name: "Solo Cut" }).click();
+    await own.nth(index).click();
+    await page.getByRole("button", { name: "Confirm Solo Cut" }).click();
+
+    await expect(page.getByRole("alert").filter({ hasText: "You must hold all remaining uncut wires of that number" })).toBeVisible();
+    await expect(page.getByText("Your turn — choose an action")).toBeVisible();
+    await expect(page.locator('button[data-wire-status="cut"]')).toHaveCount(0);
+  } finally {
+    await cleanupGame(seed.joinCode);
+  }
+});

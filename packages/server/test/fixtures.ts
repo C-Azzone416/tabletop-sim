@@ -12,16 +12,15 @@ export function resetIds() {
 export function makeGame(overrides: Partial<Game> = {}): Game {
   return {
     id: nextId(),
+    gameType: "wire-game",
     mission: 1,
     status: "waiting",
+    maxPlayers: 4,
     captainId: null,
     currentTurnPlayerId: null,
     joinCode: "ABC123",
     detonatorPosition: 0,
     detonatorMax: 4,
-    pendingInterrogationAskerId: null,
-    pendingInterrogationAnswererId: null,
-    pendingInterrogationWireId: null,
     pendingDualCutWireId: null,
     pendingDualCutProposerId: null,
     pendingDualCutGuessedValue: null,
@@ -53,6 +52,7 @@ export function makeWire(overrides: Partial<Wire> = {}): Wire {
     value: "3",
     color: "blue",
     rackPosition: 1,
+    stand: 1,
     status: "hidden",
     ...overrides,
   };

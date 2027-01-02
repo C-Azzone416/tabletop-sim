@@ -1,7 +1,9 @@
 import { vi } from "vitest";
 
-// Mock DATABASE_URL to prevent the db/client.ts from throwing
-process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test";
+// Placeholder so db/client.ts does not throw. A localhost URL gets a real pg
+// pool there, so it names port 1: an unmocked query is refused instead of
+// reaching a Postgres on the default port.
+process.env.DATABASE_URL = "postgresql://test:test@localhost:1/test";
 
 // Mock the neon sql client globally — all db modules import from db/client.ts
 vi.mock("@neondatabase/serverless", () => ({

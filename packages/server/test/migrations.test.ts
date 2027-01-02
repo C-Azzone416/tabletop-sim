@@ -42,6 +42,18 @@ describe("getMigrationsStatus", () => {
       "006_setup_done.sql",
       "008_duo_cut_pending.sql",
       "009_dual_cut.sql",
+      "010_info_token_dev_created.sql",
+      "011_mission_outcomes.sql",
+      "012_game_created_via.sql",
+      "013_wire_candidates.sql",
+      "014_game_type.sql",
+      "015_spades_games.sql",
+      "016_flip_games.sql",
+      "017_flip_round_breakdown.sql",
+      "018_game_max_players.sql",
+      "019_harden_join_code_and_turn_fk.sql",
+      "020_turn_wire_refs_set_null.sql",
+      "021_wire_stand.sql",
     ]);
   });
 

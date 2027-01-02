@@ -19,16 +19,15 @@ export function resetIds() {
 export function makeGame(overrides: Partial<Game> = {}): Game {
   const defaults: Game = {
     id: nextId(),
+    gameType: "wire-game",
     mission: 1,
     status: "waiting",
+    maxPlayers: 4,
     captainId: null,
     currentTurnPlayerId: null,
     joinCode: "ABC123",
     detonatorPosition: 0,
     detonatorMax: 4,
-    pendingInterrogationAskerId: null,
-    pendingInterrogationAnswererId: null,
-    pendingInterrogationWireId: null,
     pendingDualCutWireId: null,
     pendingDualCutProposerId: null,
     pendingDualCutGuessedValue: null,
@@ -60,6 +59,7 @@ export function makeWire(overrides: Partial<Wire> = {}): Wire {
     value: "3",
     color: "blue",
     rackPosition: 1, // 1-based, matching wire-dealer.ts's real convention (#147)
+    stand: 1,
     status: "hidden",
     ...overrides,
   };
@@ -72,6 +72,7 @@ export function makeInfoToken(overrides: Partial<InfoToken> = {}): InfoToken {
     wireId: "wire-1",
     value: "3",
     placedAt: "2026-01-01T00:00:00Z",
+    devCreated: false,
     ...overrides,
   };
 }

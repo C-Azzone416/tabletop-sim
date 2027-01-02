@@ -3,16 +3,21 @@
   "version": "0.1.0",
   "private": true,
   "workspaces": [
-    "packages/*"
+    "packages/*",
+    "packages/games/*"
   ],
   "scripts": {
+    "prepare": "git rev-parse --is-inside-work-tree >/dev/null 2>&1 && git config core.hooksPath .githooks || true",
     "dev:client": "npm run dev -w packages/client",
     "dev:server": "npm run dev -w packages/server",
     "dev": "npm run dev:client & npm run dev:server",
-    "build": "npm run build -w packages/shared && npm run build -w packages/server && npm run build -w packages/client",
+    "build": "npm run build:server && npm run build -w packages/client",
+    "build:server": "npm run build -w packages/shared && npm run build -w packages/cards && npm run build -w packages/games/spades && npm run build -w packages/games/flip && npm run build -w packages/server",
     "lint": "npm run lint -w packages/client && npm run lint -w packages/server",
-    "test": "npm run test -w packages/client",
+    "test": "npm test --workspaces --if-present",
     "check:migrations": "npx tsx db/check-migrations.ts",
+    "check:build-order": "npx tsx scripts/check-build-order.ts",
+    "check:env-parity": "npx tsx scripts/check-env-parity.ts",
     "smoke:staging": "npx tsx scripts/staging-smoke-check.ts"
   }
 }

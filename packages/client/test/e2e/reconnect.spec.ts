@@ -39,7 +39,6 @@ test("reloading mid-game reconnects and rehydrates game state, including prior a
     if (dup) {
       await page.getByRole("button", { name: "Solo Cut" }).click();
       await dup.wires[0].click();
-      await dup.wires[1].click();
       const confirmBtn = page.getByRole("button", { name: "Confirm Solo Cut" });
       await expect(confirmBtn).toBeEnabled({ timeout: 5_000 });
       await confirmBtn.click();

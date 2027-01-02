@@ -1,36 +1,75 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Tabletop Simulator
 
-## Getting Started
+A browser-based multiplayer tabletop game platform. The playable games are a
+co-operative wire-cutting game and Flip, a press-your-luck card game.
+Both support three to five players. The host can resize the room in the lobby.
+Flip can start once at least three players are seated and everyone is ready.
+If a player leaves Flip and ends a round, the remaining players keep their
+round scores and breakdowns as long as the room stays open. Flip warns you
+if leaving would close the room for everyone.
 
-First, run the development server:
+Both games process moves in order within each room. Flip saves each round's
+scores with the move that ended it. If saving fails, the move can be retried.
+The current Flip client and automatic timer send the decision they saw, so
+a delayed click or timeout can't play a later turn. Older clients without
+a decision ID only get duplicate protection while their move is pending.
+If a room update fails after a move saves, the server retries the update
+without repeating the move. A broken connection still needs to reconnect.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `packages/client` | Next.js web client (Vercel) |
+| `packages/server` | Fastify + WebSocket game server (Render); dev-only routes in `src/dev` |
+| `packages/shared` | Types, constants and message protocol used by both |
+| `packages/cards` | Standard 52-card deck helpers |
+| `packages/games/flip`, `packages/games/spades` | Game rules as workspace packages. Spades is not playable yet |
+| `db` | SQL migrations and the migration runner |
+| `scripts` | CI and post-deploy checks |
+
+## Quick start
+
+Needs Node.js 20.19+ and a local PostgreSQL.
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+createdb tabletop
+cp packages/server/.env.example packages/server/.env.local
+cp packages/client/.env.example packages/client/.env.local
+# edit both .env.local files, see docs/local-dev.md
+npm run build:server   # builds the workspace packages the dev servers import
+npm run dev            # client on :3000, server on :3001
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+The server applies pending migrations when it boots.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Checks
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+npm test        # unit tests in every workspace
+npm run lint
+```
 
-## Learn More
+Gitleaks checks pull requests to both `develop` and `main` for exposed secrets.
+The production smoke check runs on pushes to `main`, manual dispatch, and the
+`prod-deployed` event. It has no schedule.
 
-To learn more about Next.js, take a look at the following resources:
+Server tests that need a real Postgres (`MIGRATION_TEST_DATABASE_URL` must name its port), and
+the Playwright end-to-end suite, are described in [docs/local-dev.md](docs/local-dev.md).
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Docs
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+- [Local development](docs/local-dev.md)
+- [Deployment](docs/deployment.md)
+- [Release and rollback checklist for migrations 010–021](docs/release-010-021.md)
+- [Access control](docs/access-control.md)
+- [Design system](DESIGN.md) and its [appendix](DESIGN-APPENDIX.md)
+- [Wire game rules](docs/games/busters.md)
 
-## Deploy on Vercel
+## Logs
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Game logs (wire cuts, info tokens, questions, connections) come from
+`packages/server`, on the server host, **not** Vercel, which only hosts the
+client. The server logs at `info` by default. Per-action outcomes log at
+`debug`: set `LOG_LEVEL=debug` on the server host and restart.
