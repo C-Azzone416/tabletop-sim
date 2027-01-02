@@ -1335,11 +1335,11 @@ describe("routes", () => {
       return { game: activeGame, devPlayer, alicePlayer };
     }
 
-    it("reassigns a matching non-red wire pair to Dev, cuts everything else, and hands Dev the turn", async () => {
+    it("reassigns a matching non-red wire pair to Dev, cuts everything else but the reds, and hands Dev the turn", async () => {
       const { devPlayer } = setUpSeedMocks();
 
       // Two blue "1"s split across Dev and Alice (the pair to reassign), plus
-      // one red and one other-value wire that must be cut, not touched.
+      // one other-value wire that must be cut and a red one that must be left.
       const pairA = makeWire({ id: "w1", playerId: "p1", color: "blue", value: "1", status: "hidden" });
       const pairB = makeWire({ id: "w2", playerId: "p2", color: "blue", value: "1", status: "hidden" });
       const redWire = makeWire({ id: "w3", playerId: "p1", color: "red", value: "2", status: "hidden" });
@@ -1360,12 +1360,8 @@ describe("routes", () => {
       expect(mockWiresDb.updateWirePlayer).toHaveBeenCalledWith("w1", "p1", expect.any(Number), 1);
       expect(mockWiresDb.updateWirePlayer).toHaveBeenCalledWith("w2", "p1", expect.any(Number), 1);
 
-      // Every other hidden wire cut, the pair itself never cut.
-      expect(mockWiresDb.updateWireStatus).toHaveBeenCalledTimes(2);
-      expect(mockWiresDb.updateWireStatus).toHaveBeenCalledWith("w3", "cut");
-      expect(mockWiresDb.updateWireStatus).toHaveBeenCalledWith("w4", "cut");
-      expect(mockWiresDb.updateWireStatus).not.toHaveBeenCalledWith("w1", expect.anything());
-      expect(mockWiresDb.updateWireStatus).not.toHaveBeenCalledWith("w2", expect.anything());
+      // Only the other blue wire is cut: not the pair, and never a red wire.
+      expect(mockWiresDb.updateWireStatus.mock.calls).toEqual([["w4", "cut"]]);
 
       expect(mockGamesDb.updateCurrentTurn).toHaveBeenCalledWith("g1", devPlayer.id);
     });

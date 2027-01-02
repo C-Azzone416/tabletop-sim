@@ -604,10 +604,11 @@ async function loseIfRed(
   return { turn, game: await endGame(gameId, 'lost'), updatedWires: [] };
 }
 
-// Ends the game if the last wire was just cut, otherwise passes the turn on.
+// Ends the game if the last blue or yellow wire was just cut, otherwise passes
+// the turn on. Red wires are never cut; they are meant to be left standing.
 async function winOrAdvance(gameId: string): Promise<Game> {
   const allWires = await wiresDb.getWiresByGameId(gameId);
-  return allWires.every(w => w.status === 'cut') ? endGame(gameId, 'won') : advanceTurn(gameId);
+  return allWires.every(w => w.status === 'cut' || w.color === 'red') ? endGame(gameId, 'won') : advanceTurn(gameId);
 }
 
 export const executeRespondDualCut = gameAction(async (

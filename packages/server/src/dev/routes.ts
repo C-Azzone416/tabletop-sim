@@ -397,7 +397,7 @@ export function registerDevRoutes(app: FastifyInstance) {
   // victory: finds a hidden-wire pair in scope (value-matched for blue and
   // every other non-red/non-yellow colour; any two hidden yellows for the
   // colour-scoped #190 Phase B path), reassigns them to the Dev player,
-  // cuts every other hidden wire, and hands Dev the turn. Lets E2E/manual
+  // cuts every other hidden blue and yellow wire, and hands Dev the turn. Lets E2E/manual
   // testing exercise the win flow (checklist item 7) via a single real
   // solo_cut instead of an unverified multi-identity turn-ordered solver.
   const positionNearWin = async (gameId: string, devPlayerId: string, targetColor?: DevSoloCutColor): Promise<SoloCutScope> => {
@@ -421,7 +421,7 @@ export function registerDevRoutes(app: FastifyInstance) {
 
     for (const w of wires) {
       if (pairIds.has(w.id)) continue;
-      if (w.status === 'hidden') {
+      if (w.status === 'hidden' && w.color !== 'red') {
         await wiresDb.updateWireStatus(w.id, 'cut');
       }
     }
