@@ -92,16 +92,6 @@ also flagged an unexpected filename in a read-only transaction. These tests
 use synthetic data. Bagel still needs to verify the real backup and the
 matching application separately.
 
-A second rehearsal on 2 January 2027 used a throwaway PostgreSQL 18 server and
-the real `db/migrate.ts` runner. The copy started at 009 with 500 profiles,
-300 rooms, 1,200 players and 7,200 wires, all synthetic. Applying 010–021 took
-under a second and kept every row count. The inventory listed all 21 names as
-applied, and every existing wire was on stand 1. The old wire insert still
-worked, and the old room insert failed on `max_players` as expected. Restoring
-the 009 backup into a separate database recovered the same counts and nine
-ledger entries, and the old room insert worked there. Production timing will
-depend on its size and load.
-
 To reproduce the compatibility check, use only a disposable in-memory
 PostgreSQL instance. Apply the baseline through 009, then apply each file
 in order in its own transaction. After each commit, try the previous insert
@@ -112,6 +102,16 @@ Never skip 018 on a deployment. The previous Wire engine also passed hosting,
 four-player setup, a detector turn and the profile rejoin lookup through 017
 and on the restored 009 snapshot using the in-memory SQL connection.
 
+A second rehearsal on 2 January 2027 used a throwaway PostgreSQL 18 server and
+the real `db/migrate.ts` runner. The copy started at 009 with 500 profiles,
+300 rooms, 1,200 players and 7,200 wires, all synthetic. Applying 010–021 took
+under a second and kept every row count. The inventory listed all 21 names as
+applied, and every existing wire was on stand 1. The old wire insert still
+worked, and the old room insert failed on `max_players` as expected. Restoring
+the 009 backup into a separate database recovered the same counts and nine
+ledger entries, and the old room insert worked there. Production timing will
+depend on its size and load.
+
 ## Cutover and recovery
 
 - Allow one new server to start under maintenance. Check the revision and
@@ -121,8 +121,9 @@ and on the restored 009 snapshot using the in-memory SQL connection.
 - The [runner](../db/migration-runner.ts) commits each migration and its
   ledger row together. A later failure leaves earlier commits applied.
   019 locks players then games and 020 locks turns then wires, both
-  exclusively with a 10-second lock timeout per lock attempt. If startup
-  fails, keep traffic paused. Check the failed file and ledger, resolve
+  exclusively with a 10-second lock timeout per lock attempt. 021 also
+  locks wires but sets no timeout, so it waits if anything else is using
+  that table. If startup hangs or fails, keep traffic paused. Check the failed file and ledger, resolve
   contention or configuration, then retry the reviewed build.
 - **Prefer a corrected build on the migrated database.** The old runner
   ignores later ledger entries. Redeploying old code leaves the schema in
