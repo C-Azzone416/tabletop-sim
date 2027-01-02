@@ -62,7 +62,7 @@ the Playwright end-to-end suite, are described in [docs/local-dev.md](docs/local
 
 - [Local development](docs/local-dev.md)
 - [Deployment](docs/deployment.md)
-- [Release and rollback checklist for migrations 010–020](docs/release-010-020.md)
+- [Release and rollback checklist for migrations 010–021](docs/release-010-021.md)
 - [Access control](docs/access-control.md)
 - [Design system](DESIGN.md) and its [appendix](DESIGN-APPENDIX.md)
 - [Wire game rules](docs/games/busters.md)
