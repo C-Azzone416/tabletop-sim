@@ -14,7 +14,7 @@ import { ValidationTracker } from "./ValidationTracker";
 import { TurnIndicator } from "./TurnIndicator";
 import { ActionPanel, type ActionMode } from "./ActionPanel";
 import { ReconnectingBadge } from "./ReconnectingBadge";
-import { wireLabel, wireName } from "../lib/wireName";
+import { wireLabel, wireName, wireNumber } from "../lib/wireName";
 
 interface GameBoardProps {
   game: Game;
@@ -128,6 +128,7 @@ export function GameBoard({
   const localWires = wires
     .filter((w) => w.playerId === localPlayerId && w.status === "hidden")
     .sort((a, b) => a.rackPosition - b.rackPosition);
+  const localStands = [...new Set(wires.filter((w) => w.playerId === localPlayerId).map((w) => w.stand))].sort();
 
   return (
     // pt-14 clears the fixed JoinCodeBadge (top-4 left-4) — GameClient
@@ -365,22 +366,32 @@ export function GameBoard({
       {/* Step 3: Proposer picks own matching wire after correct guess */}
       {isCompletingDualCut && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-          <div className="w-80 rounded-cab border-2 border-outline bg-surface-raised p-6 shadow-print-md">
+          <div className="flex max-h-[calc(100dvh-2rem)] w-80 flex-col rounded-cab border-2 border-outline bg-surface-raised p-6 shadow-print-md">
             <h2 className="mb-1 text-base font-semibold text-ink">
               Correct Guess!
             </h2>
             <p className="mb-4 text-sm text-ink-muted">
               Pick a matching wire from your rack to cut both.
             </p>
-            <div className="flex flex-wrap gap-2">
-              {localWires.map((w) => (
-                <button
-                  key={w.id}
-                  onClick={() => onCompleteDualCut(w.id)}
-                  className="press rounded-cab border-2 border-outline px-3 py-2 text-sm text-ink hover:border-accent hover:bg-accent/10"
-                >
-                  {wireLabel(w, wires)}
-                </button>
+            <div className="flex flex-col gap-3 overflow-y-auto">
+              {localStands.map((stand) => (
+                <div key={stand}>
+                  {localStands.length > 1 && (
+                    <p className="mb-1 text-xs font-medium text-ink-muted">Stand {stand}</p>
+                  )}
+                  <div className="flex flex-wrap gap-2">
+                    {localWires.filter((w) => w.stand === stand).map((w) => (
+                      <button
+                        key={w.id}
+                        onClick={() => onCompleteDualCut(w.id)}
+                        aria-label={wireLabel(w, wires)}
+                        className="press min-w-20 rounded-cab border-2 border-outline px-2 py-2 text-sm text-ink hover:border-accent hover:bg-accent/10"
+                      >
+                        Wire #{wireNumber(w, wires)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               ))}
             </div>
           </div>

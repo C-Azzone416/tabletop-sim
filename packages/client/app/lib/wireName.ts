@@ -1,14 +1,22 @@
 import type { Wire } from "@tabletop/shared";
 
+const isOnlyStand = (wire: Wire, wires: readonly Wire[]) =>
+  wires.every((w) => w.playerId !== wire.playerId || w.stand === wire.stand);
+
+/** A wire's place on its stand, counted from the left as on screen. */
+export function wireNumber(wire: Wire, wires: readonly Wire[]): number {
+  if (isOnlyStand(wire, wires)) return wire.rackPosition;
+  return wires.filter((w) =>
+    w.playerId === wire.playerId && w.stand === wire.stand && w.rackPosition <= wire.rackPosition).length;
+}
+
 /**
  * How to point at a wire: "wire #3", or "stand 2, wire #3" when its owner has
- * two stands (#554). Counted from the left of the stand, as on screen.
+ * two stands (#554).
  */
 export function wireName(wire: Wire, wires: readonly Wire[]): string {
-  const hand = wires.filter((w) => w.playerId === wire.playerId);
-  if (hand.every((w) => w.stand === wire.stand)) return `wire #${wire.rackPosition}`;
-  const number = hand.filter((w) => w.stand === wire.stand && w.rackPosition <= wire.rackPosition).length;
-  return `stand ${wire.stand}, wire #${number}`;
+  const name = `wire #${wireNumber(wire, wires)}`;
+  return isOnlyStand(wire, wires) ? name : `stand ${wire.stand}, ${name}`;
 }
 
 /** The same, to start a label: "Wire #3", "Stand 2, wire #3". */
