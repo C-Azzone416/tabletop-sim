@@ -123,8 +123,9 @@ depend on its size and load.
   019 locks players then games and 020 locks turns then wires, both
   exclusively with a 10-second lock timeout per lock attempt. 021 also
   locks wires but sets no timeout, so it waits if anything else is using
-  that table. If startup hangs or fails, keep traffic paused. Check the failed file and ledger, resolve
-  contention or configuration, then retry the reviewed build.
+  that table. If startup hangs or fails, keep traffic paused. Check the
+  failed file and ledger, resolve contention or configuration, then retry
+  the reviewed build.
 - **Prefer a corrected build on the migrated database.** The old runner
   ignores later ledger entries. Redeploying old code leaves the schema in
   place. Old clients and servers cannot safely resume Flip, newer Wire rules,
