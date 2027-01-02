@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { buildFlipGameState, flipCards } from "@tabletop/game-flip";
 import { makeGame, makePlayer, makeWire, makeTurn, resetIds } from "./fixtures.js";
+import { MISSION_CONFIGS } from "@tabletop/shared";
 import { dealWires } from "../src/engine/wire-dealer.js";
 import { broadcastGameState } from "../src/ws/state-broadcaster.js";
 
@@ -130,9 +131,9 @@ describe("game-engine", () => {
     afterEach(() => vi.resetAllMocks());
     // Stateful mocked persistence: actions and reconnect projections read the
     // same rows, including the status writes made by each preceding action.
-    function storedRoom(wires: ReturnType<typeof makeWire>[], mission: number) {
+    function storedRoom(wires: ReturnType<typeof makeWire>[], mission: number, playerIds = ["p1", "p2", "p3"]) {
       let game = makeGame({ id: "g1", mission, status: "active", captainId: "p1", currentTurnPlayerId: "p1" });
-      const players = ["p1", "p2", "p3"].map((id, seatOrder) => makePlayer({ id, gameId: "g1", seatOrder }));
+      const players = playerIds.map((id, seatOrder) => makePlayer({ id, gameId: "g1", seatOrder }));
       mockGamesDb.getGameById.mockImplementation(async () => game);
       mockPlayersDb.getPlayersByGameId.mockResolvedValue(players);
       mockWiresDb.getWiresByGameId.mockImplementation(async () => wires);
@@ -151,6 +152,17 @@ describe("game-engine", () => {
         ...game, pendingDualCutWireId: null, pendingDualCutProposerId: null, pendingDualCutGuessedValue: null,
       }));
       mockTurnsDb.createTurn.mockImplementation(async () => makeTurn({ gameId: "g1" }));
+      mockPlayersDb.getPlayerById.mockImplementation(async id => players.find(p => p.id === id) ?? null);
+      mockWiresDb.getWiresByPlayerId.mockImplementation(async id => wires.filter(w => w.playerId === id));
+      mockWiresDb.revealRedWiresForPlayer.mockImplementation(async (_gameId, id) => {
+        const reds = wires.filter(w => w.playerId === id && w.color === "red" && w.status === "hidden");
+        for (const red of reds) red.status = "revealed";
+        return reds;
+      });
+      mockGamesDb.setPendingDualCut.mockImplementation(async (_gameId, pendingDualCutProposerId, pendingDualCutWireId, pendingDualCutGuessedValue) => (game = {
+        ...game, pendingDualCutProposerId, pendingDualCutWireId, pendingDualCutGuessedValue,
+      }));
+      mockGamesDb.updateDetonator.mockImplementation(async (_gameId, detonatorPosition) => (game = { ...game, detonatorPosition }));
       return { game: () => game, setGame: (next: typeof game) => { game = next; } };
     }
 
@@ -191,6 +203,87 @@ describe("game-engine", () => {
         else expect(mockTokensDb.createValidationToken).toHaveBeenCalledWith("g1", "7", "blue");
       }
     );
+
+    describe.each([4, 5, 6, 7, 8].flatMap(mission => [2, 3, 4, 5].map(seats => ({ mission, seats }))))("mission $mission with $seats players", ({ mission, seats }) => {
+      function deal() {
+        const ids = ["p1", "p2", "p3", "p4", "p5"].slice(0, seats);
+        const wires = dealWires(ids, "p1", mission).wires.map(w => makeWire({ ...w, gameId: "g1", status: "hidden" }));
+        const room = storedRoom(wires, mission, ids);
+        room.setGame({ ...room.game(), detonatorPosition: 0, detonatorMax: MISSION_CONFIGS[mission].detonator[seats] });
+        return { wires, ...room };
+      }
+
+      it("Given a full deal, When the players cut every blue and yellow wire, Then they win with no red wire cut", async () => {
+        const { wires, game } = deal();
+        const open = () => wires.filter(w => w.color !== "red" && w.status === "hidden");
+        // Each round is one turn: a solo cut if the player holds the rest of
+        // something, otherwise a right guess at someone else's wire.
+        while (open().length) {
+          expect(game().status).toBe("active");
+          const me = game().currentTurnPlayerId!;
+          const mine = open().filter(w => w.playerId === me);
+          const scope = (w: typeof mine[number]) => open().filter(o => (w.color === "yellow" ? o.color === "yellow" : o.value === w.value));
+          const whole = mine.find(w => scope(w).every(o => o.playerId === me));
+          if (whole) {
+            await engine.executeSoloCut("g1", me, whole.color === "yellow" ? "YELLOW" : whole.value!);
+            continue;
+          }
+          const target = scope(mine[0]).find(o => o.playerId !== me)!;
+          await engine.executeProposeDualCut("g1", me, target.id, mine[0].value!);
+          await engine.executeRespondDualCut("g1", target.playerId, true);
+          await engine.executeCompleteDualCut("g1", me, mine[0].id);
+        }
+
+        expect(game().status).toBe("won");
+        expect(game().detonatorPosition).toBe(0);
+        const reds = wires.filter(w => w.color === "red");
+        expect(reds).toHaveLength(mission === 4 ? 0 : 1);
+        for (const red of reds) expect(red.status).not.toBe("cut");
+      });
+
+      it("Given a full deal, When wrong guesses use up every life, Then they lose", async () => {
+        const { wires, game } = deal();
+        const lives = game().detonatorMax;
+        for (let wrong = 1; wrong <= lives; wrong++) {
+          expect(game().status).toBe("active");
+          const me = game().currentTurnPlayerId!;
+          const target = wires.find(w => w.color === "blue" && w.playerId !== me && wires.some(o => o.playerId === me && o.color === "blue" && o.value !== w.value))!;
+          const guess = wires.find(w => w.color === "blue" && w.playerId === me && w.value !== target.value && w.value !== null)!;
+          await engine.executeProposeDualCut("g1", me, target.id, guess.value!);
+          await engine.executeRespondDualCut("g1", target.playerId, false);
+        }
+        expect(game().status).toBe("lost");
+      });
+
+      it.runIf(mission > 4)("Given only red wires and one blue pair are left, When the red wire is guessed at, Then they lose", async () => {
+        const { wires, game } = deal();
+        for (const w of wires) if (w.color !== "red") w.status = "cut";
+        const red = wires.find(w => w.color === "red")!;
+        const [mine, theirs] = wires.filter(w => w.value === "1");
+        Object.assign(mine, { playerId: "p1", status: "hidden" });
+        Object.assign(theirs, { playerId: "p2", status: "hidden" });
+        red.playerId = "p2";
+
+        await engine.executeProposeDualCut("g1", "p1", red.id, "1");
+        await engine.executeRespondDualCut("g1", "p2", false);
+
+        expect(game().status).toBe("lost");
+      });
+    });
+
+    it.each(["hidden", "revealed"] as const)("Given a %s red wire and one blue pair are left, When only the pair's first half is shown, Then the game goes on until both are cut", async (status) => {
+      const pair = ["p1", "p2"].map(playerId => makeWire({ gameId: "g1", playerId, value: "1", status: "hidden" }));
+      const red = makeWire({ gameId: "g1", playerId: "p2", value: "3.5", color: "red", status });
+      const { game } = storedRoom([...pair, red], 5);
+
+      await engine.executeProposeDualCut("g1", "p1", pair[1].id, "1");
+      await engine.executeRespondDualCut("g1", "p2", true);
+      expect(game().status).toBe("active");
+
+      await engine.executeCompleteDualCut("g1", "p1", pair[0].id);
+      expect(game().status).toBe("won");
+      expect(red.status).toBe(status);
+    });
 
     async function winOldRoom() {
       const room = oldRoom();

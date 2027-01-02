@@ -160,6 +160,7 @@ export function Wire({
       <button
         onClick={onSelect}
         disabled={!onSelect}
+        aria-pressed={onSelect ? isSelected : undefined}
         data-testid="wire-info-token"
         data-wire-color={wire.color}
         data-wire-position={wire.rackPosition}
@@ -226,6 +227,7 @@ export function Wire({
     <button
       onClick={onSelect}
       disabled={!onSelect || isCut}
+      aria-pressed={onSelect ? isSelected : undefined}
       data-wire-color={wire.color}
       data-wire-position={wire.rackPosition}
       data-wire-status={wire.status}
